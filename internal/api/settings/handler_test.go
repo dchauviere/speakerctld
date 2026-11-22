@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dchauviere/speakerctld/internal/state"
 	"github.com/dchauviere/speakerctld/internal/storage"
@@ -47,6 +48,13 @@ func TestWifiSettingsValidationAndPasswordRetention(t *testing.T) {
 		{"open AP", `{"networkName":"speaker","mode":"ap","ssid":"setup","psk":""}`, "", 200, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			h := NewHandler(onlineState{}, st)
+			h.SetWifiApply(func(cfg *storage.WifiConfig) error {
+				calls++
+				return st.SaveWifiConfig(cfg)
+			})
+			h.rebootDelay = 0
+			h.reboot = func() error { return nil }
 			req := httptest.NewRequest(http.MethodPost, "/api/settings/wifi", strings.NewReader(tc.body))
 			req.Header.Set("Content-Type", "application/json")
 			if tc.origin != "" {
@@ -80,6 +88,128 @@ func TestWifiSettingsValidationAndPasswordRetention(t *testing.T) {
 	cfg, _ := st.LoadWifiConfig()
 	if cfg.Mode != "ap" {
 		t.Fatalf("failed application changed stored configuration: %+v", cfg)
+	}
+}
+
+func TestWifiSettingsRebootsOnlyAfterSuccessfulChange(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		body       string
+		applyError bool
+		status     int
+		wantApply  bool
+		wantReboot bool
+	}{
+		{"unchanged", `{"networkName":"speaker","mode":"client","ssid":"home"}`, false, 200, false, false},
+		{"same password", `{"networkName":"speaker","mode":"client","ssid":"home","psk":"old-password"}`, false, 200, false, false},
+		{"changed password", `{"networkName":"speaker","mode":"client","ssid":"home","psk":"new-password"}`, false, 200, true, true},
+		{"changed mode", `{"networkName":"speaker","mode":"ap","ssid":"ignored"}`, false, 200, true, true},
+		{"apply fails", `{"networkName":"speaker","mode":"client","ssid":"other"}`, true, 500, true, false},
+		{"invalid", `{"networkName":"speaker","mode":"client","ssid":""}`, false, 400, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := storage.NewFileStorage(t.TempDir())
+			if err := st.SaveWifiConfig(&storage.WifiConfig{NetworkName: "speaker", Mode: "client", SSID: "home", PSK: "old-password"}); err != nil {
+				t.Fatal(err)
+			}
+			h := NewHandler(onlineState{}, st)
+			applied := false
+			h.SetWifiApply(func(cfg *storage.WifiConfig) error {
+				applied = true
+				if tc.applyError {
+					return errors.New("activation failed")
+				}
+				return st.SaveWifiConfig(cfg)
+			})
+			rebooted := make(chan struct{}, 1)
+			h.rebootDelay = 0
+			h.reboot = func() error { rebooted <- struct{}{}; return nil }
+			req := httptest.NewRequest(http.MethodPost, "/api/settings/wifi", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != tc.status || applied != tc.wantApply {
+				t.Fatalf("status=%d applied=%v body=%s", rec.Code, applied, rec.Body.String())
+			}
+			if tc.status == 200 {
+				var response struct {
+					Reboot bool `json:"reboot"`
+				}
+				if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil || response.Reboot != tc.wantReboot {
+					t.Fatalf("response=%s error=%v", rec.Body.String(), err)
+				}
+			}
+			select {
+			case <-rebooted:
+				if !tc.wantReboot {
+					t.Fatal("unexpected reboot")
+				}
+			case <-time.After(100 * time.Millisecond):
+				if tc.wantReboot {
+					t.Fatal("reboot not requested")
+				}
+			}
+		})
+	}
+}
+
+func TestWifiRebootFailureCanBeRetried(t *testing.T) {
+	st := storage.NewFileStorage(t.TempDir())
+	if err := st.SaveWifiConfig(&storage.WifiConfig{NetworkName: "speaker", Mode: "client", SSID: "home"}); err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(onlineState{}, st)
+	h.rebootDelay = 0
+	started, release := make(chan struct{}), make(chan struct{})
+	h.reboot = func() error {
+		close(started)
+		<-release
+		return errors.New("logind unavailable")
+	}
+	applied := 0
+	h.SetWifiApply(func(cfg *storage.WifiConfig) error {
+		applied++
+		return st.SaveWifiConfig(cfg)
+	})
+	post := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/settings/wifi", strings.NewReader(`{"networkName":"speaker","mode":"client","ssid":"new"}`))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	if rec := post(); rec.Code != http.StatusOK {
+		t.Fatalf("first save: %d %s", rec.Code, rec.Body.String())
+	}
+	<-started
+	if rec := post(); rec.Code != http.StatusConflict {
+		t.Fatalf("save while reboot pending: %d", rec.Code)
+	}
+	close(release)
+	deadline := time.Now().Add(time.Second)
+	for {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/settings/wifi/reboot-status", nil))
+		if strings.Contains(rec.Body.String(), `"failed":true`) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("reboot failure was not reported")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	retried := make(chan struct{}, 1)
+	h.reboot = func() error { retried <- struct{}{}; return nil }
+	if rec := post(); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"reboot":true`) {
+		t.Fatalf("retry: %d %s", rec.Code, rec.Body.String())
+	}
+	select {
+	case <-retried:
+	case <-time.After(time.Second):
+		t.Fatal("reboot not retried")
+	}
+	if applied != 1 {
+		t.Fatalf("network reapplied %d times", applied)
 	}
 }
 

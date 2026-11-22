@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -86,10 +87,33 @@ func validateWifi(c *storage.WifiConfig) error {
 	return fmt.Errorf("mot de passe Wi-Fi invalide")
 }
 
+func (h *Handler) handleWifiRebootStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	h.wifiMu.Lock()
+	failed := h.rebootFailed
+	h.wifiMu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	if err := json.NewEncoder(w).Encode(map[string]bool{"failed": failed}); err != nil {
+		log.Printf("Error writing Wi-Fi reboot status: %v", err)
+	}
+}
+
 func (h *Handler) handleWifiSettings(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
+	}
+	if r.Method == http.MethodPost {
+		h.wifiMu.Lock()
+		defer h.wifiMu.Unlock()
+		if h.rebootPending {
+			http.Error(w, "Un redémarrage est déjà en cours", http.StatusConflict)
+			return
+		}
 	}
 	cfg, err := h.storage.LoadWifiConfig()
 	if err != nil {
@@ -128,6 +152,7 @@ func (h *Handler) handleWifiSettings(w http.ResponseWriter, r *http.Request) {
 	if !apirequest.DecodeJSON(w, r, &request) {
 		return
 	}
+	previous := *cfg
 	cfg.NetworkName, cfg.Mode, cfg.SSID = request.NetworkName, request.Mode, request.SSID
 	if cfg.Mode == "ap" {
 		cfg.SSID = cfg.NetworkName
@@ -140,17 +165,38 @@ func (h *Handler) handleWifiSettings(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if h.applyWifi == nil {
+	if *cfg == previous && !h.rebootFailed {
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(map[string]bool{"success": true, "reboot": false}); err != nil {
+			log.Printf("Error writing Wi-Fi settings response: %v", err)
+		}
+		return
+	}
+	if *cfg != previous && h.applyWifi == nil {
 		http.Error(w, "Wi-Fi configuration unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	if err := h.applyWifi(cfg); err != nil {
-		log.Printf("Error applying WiFi configuration: %v", err)
-		http.Error(w, "Failed to apply WiFi configuration", http.StatusInternalServerError)
-		return
+	if *cfg != previous {
+		if err := h.applyWifi(cfg); err != nil {
+			log.Printf("Error applying WiFi configuration: %v", err)
+			http.Error(w, "Failed to apply WiFi configuration", http.StatusInternalServerError)
+			return
+		}
 	}
+	h.rebootPending = true
+	h.rebootFailed = false
+	go func() {
+		time.Sleep(h.rebootDelay)
+		if err := h.reboot(); err != nil {
+			log.Printf("Failed to reboot after Wi-Fi configuration change: %v", err)
+			h.wifiMu.Lock()
+			h.rebootPending = false
+			h.rebootFailed = true
+			h.wifiMu.Unlock()
+		}
+	}()
 	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(map[string]bool{"success": true}); err != nil {
+	if err := json.NewEncoder(w).Encode(map[string]bool{"success": true, "reboot": true}); err != nil {
 		log.Printf("Error writing Wi-Fi settings response: %v", err)
 	}
 }

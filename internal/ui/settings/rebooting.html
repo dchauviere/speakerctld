@@ -16,9 +16,36 @@
         <div class="spinner" aria-hidden="true"></div>
         <h1>Redémarrage en cours…</h1>
         <p id="message">La mise à jour est terminée. L'enceinte redémarre, cette page se rechargera automatiquement.</p>
+        <p id="return" hidden><a href="/" target="_top">Revenir aux paramètres</a></p>
     </main>
     <script>
         (function () {
+            if (new URLSearchParams(window.location.search).has('wifi')) {
+                document.getElementById('return').hidden = false;
+                document.getElementById('message').textContent = "La configuration Wi-Fi est en cours d'application. L'enceinte redémarrera ensuite. Si la connexion est interrompue, reconnectez-vous au nouveau réseau puis ouvrez à nouveau l'interface de l'enceinte.";
+                window.addEventListener('message', function (event) {
+                    if (event.origin === window.location.origin && event.source === window.parent && event.data === 'wifi-unconfirmed') {
+                        document.getElementById('message').textContent = "La connexion a été interrompue : l'application de la configuration et le redémarrage n'ont pas pu être confirmés. Reconnectez-vous au réseau de l'enceinte et vérifiez ses paramètres.";
+                    }
+                });
+                function checkReboot() {
+                    fetch('/api/settings/wifi/reboot-status', {cache: 'no-store'})
+                        .then(function (response) {
+                            if (!response.ok) throw new Error('status unavailable');
+                            return response.json();
+                        })
+                        .then(function (status) {
+                            if (status.failed) {
+                                document.getElementById('message').textContent = "La configuration Wi-Fi a été enregistrée, mais le redémarrage a échoué. Redémarrez l'enceinte manuellement.";
+                                return;
+                            }
+                            setTimeout(checkReboot, 3000);
+                        })
+                        .catch(function () { setTimeout(checkReboot, 3000); });
+                }
+                setTimeout(checkReboot, 3000);
+                return;
+            }
             var POLL_INTERVAL_MS = 3000;
             var MIN_WAIT_MS = 15000;   // the speaker may still answer just before it goes down
             var started = Date.now();

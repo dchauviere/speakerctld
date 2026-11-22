@@ -105,7 +105,7 @@
                         <input type="password" id="wifi-password" autocomplete="new-password" placeholder="Laisser vide pour conserver le mot de passe" disabled>
                         <label><input type="checkbox" id="wifi-clear-password" disabled> Supprimer le mot de passe (réseau ouvert)</label>
                     </div>
-                    <p class="info-text">La modification peut interrompre votre connexion à l'enceinte.</p>
+                    <p class="info-text">Toute modification Wi-Fi redémarre l'enceinte et peut interrompre votre connexion.</p>
                     </form>
                     <div id="wifi-status" class="status hidden" role="status" aria-live="polite"></div>
                     <a id="configure-wifi" href="/wifi" hidden>Choisir un réseau Wi-Fi</a>
@@ -189,6 +189,9 @@
         </div>
     </div>
 
+    <div id="wifi-reboot-page" hidden style="position:fixed;inset:0;z-index:10000;background:#f4f5f7">
+        <iframe title="Modification du réseau et redémarrage" style="border:0;width:100%;height:100%"></iframe>
+    </div>
     <script src="/static/settings.js"></script>
 </body>
 </html>

@@ -179,10 +179,40 @@ async function saveSettings() {
             }
         }
         if (wifiDirty) {
-            const response = await fetch('/api/settings/wifi', {
-                method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data)
+            const page = document.getElementById('wifi-reboot-page');
+            const frame = page.querySelector('iframe');
+            await new Promise((resolve, reject) => {
+                frame.onload = resolve;
+                frame.onerror = () => {
+                    page.hidden = true;
+                    reject(new Error('Impossible de charger la page de redémarrage.'));
+                };
+                frame.src = '/rebooting?wifi=1';
+                page.hidden = false;
             });
-            if (!response.ok) throw new Error(await response.text());
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            let response;
+            try {
+                response = await fetch('/api/settings/wifi', {
+                    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data)
+                });
+            } catch (error) {
+                frame.contentWindow.postMessage('wifi-unconfirmed', window.location.origin);
+                return;
+            }
+            if (!response.ok) {
+                page.hidden = true;
+                throw new Error(await response.text());
+            }
+            let result;
+            try {
+                result = await response.json();
+            } catch (error) {
+                frame.contentWindow.postMessage('wifi-unconfirmed', window.location.origin);
+                return;
+            }
+            if (result.reboot) return;
+            page.hidden = true;
             savedWifi = {...data, hasPassword: clear ? false : password ? true : savedWifi.hasPassword};
             document.getElementById('wifi-password').value = '';
             document.getElementById('wifi-clear-password').checked = false;

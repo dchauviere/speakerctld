@@ -13,9 +13,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/dchauviere/speakerctld/internal/state"
 	"github.com/dchauviere/speakerctld/internal/storage"
+	"github.com/dchauviere/speakerctld/internal/systemd"
 	"github.com/dchauviere/speakerctld/internal/ui"
 )
 
@@ -29,6 +32,11 @@ type Handler struct {
 	description   string
 	wifiInterface string
 	applyWifi     func(*storage.WifiConfig) error
+	reboot        func() error
+	rebootDelay   time.Duration
+	wifiMu        sync.Mutex
+	rebootPending bool
+	rebootFailed  bool
 }
 
 // NewHandler creates a new settings API handler
@@ -41,6 +49,8 @@ func NewHandler(stateMachine state.StateMachine, storage storage.Storage) *Handl
 		name:          ui.DefaultName,
 		description:   ui.DefaultDescription,
 		wifiInterface: "wlan0",
+		reboot:        systemd.Reboot,
+		rebootDelay:   3 * time.Second,
 	}
 }
 
@@ -85,6 +95,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.handleDeviceField(w, r)
 	case r.URL.Path == "/api/settings/wifi":
 		h.handleWifiSettings(w, r)
+	case r.URL.Path == "/api/settings/wifi/reboot-status":
+		h.handleWifiRebootStatus(w, r)
 	case r.URL.Path == "/static/settings.css":
 		h.serveStaticFile(w, r, "settings/settings.css")
 	case r.URL.Path == "/static/settings.js":

@@ -272,6 +272,7 @@ func (s *Server) createHandler() http.Handler {
 	}
 	mux.HandleFunc("/api/settings", settingsRoute)
 	mux.HandleFunc("/api/settings/wifi", settingsRoute)
+	mux.HandleFunc("/api/settings/wifi/reboot-status", settingsRoute)
 	mux.HandleFunc("/api/system/device", settingsRoute)
 
 	mux.HandleFunc("/api/system/factory-reset", s.handleFactoryReset)
