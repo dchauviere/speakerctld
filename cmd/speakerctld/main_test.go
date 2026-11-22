@@ -189,3 +189,40 @@ func TestRunStopsAndCleansUpOnCancellation(t *testing.T) {
 		t.Fatal("orchestrator was not closed")
 	}
 }
+
+func TestRecoverInterruptedWifiChange(t *testing.T) {
+	dir := t.TempDir()
+	st := storage.NewFileStorage(dir)
+	old := &storage.WifiConfig{SSID: "old", Mode: "client"}
+	snapshot := &storage.WifiSnapshot{
+		Config: old, State: &storage.SystemState{State: string(state.Online), Provisioned: true},
+		RuntimeHostname: "old-host", HasHostnameFile: true, HostnameFile: "old-host\n",
+	}
+	if err := st.BeginWifiChange(snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveWifiConfig(&storage.WifiConfig{SSID: "new", Mode: "ap"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := recoverWifiChange(st, func(string) error { return errors.New("D-Bus unavailable") }); err == nil {
+		t.Fatal("hostname failure was ignored")
+	}
+	if pending, err := st.LoadWifiChange(); err != nil || pending == nil {
+		t.Fatalf("journal lost after failed recovery: %+v, %v", pending, err)
+	}
+	var restoredHost string
+	if err := recoverWifiChange(st, func(host string) error { restoredHost = host; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := st.LoadWifiConfig()
+	if err != nil || cfg.SSID != "old" || restoredHost != "old-host" {
+		t.Fatalf("recovered config=%+v host=%q err=%v", cfg, restoredHost, err)
+	}
+	sys, err := st.LoadSystemState()
+	if err != nil || sys.State != string(state.WifiConnect) {
+		t.Fatalf("expected reconnection after recovery, state=%+v err=%v", sys, err)
+	}
+	if pending, err := st.LoadWifiChange(); err != nil || pending != nil {
+		t.Fatalf("journal not cleared: %+v, %v", pending, err)
+	}
+}

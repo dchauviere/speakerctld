@@ -1,6 +1,6 @@
 [Unit]
 Description=Speaker Controller Daemon
-After=NetworkManager.service systemd-hostnamed.service
+After=NetworkManager.service systemd-hostnamed.service dbus.service lightctld.service
 Requires=NetworkManager.service
 
 [Service]

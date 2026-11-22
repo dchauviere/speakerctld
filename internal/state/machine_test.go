@@ -388,6 +388,20 @@ func TestStateMachine_OnlineReconnectPersistenceFailure(t *testing.T) {
 	}
 }
 
+func TestConfiguredAccessPointTransitions(t *testing.T) {
+	mock := &MockStorage{state: &storage.SystemState{Provisioned: true, State: string(Online)}}
+	sm, err := NewStateMachine(mock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sm.Transition(ConfiguredAP); err != nil || sm.CurrentState() != ConfiguredAP {
+		t.Fatalf("enter AP: state=%s error=%v", sm.CurrentState(), err)
+	}
+	if err := sm.Transition(FirstBootAP); err != nil || sm.CurrentState() != FirstBootAP {
+		t.Fatalf("enter recovery: state=%s error=%v", sm.CurrentState(), err)
+	}
+}
+
 func TestStateMachine_CanTransitionTo(t *testing.T) {
 	mock := &MockStorage{
 		state: &storage.SystemState{
@@ -396,6 +410,7 @@ func TestStateMachine_CanTransitionTo(t *testing.T) {
 			WifiFailureCount: 0,
 		},
 	}
+
 	sm, _ := NewStateMachine(mock)
 
 	tests := []struct {

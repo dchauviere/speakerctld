@@ -68,7 +68,7 @@ func (nmc *NetworkManagerClient) StartAccessPoint(ctx context.Context, iface, ss
 		return fmt.Errorf("parse access point activation: %w", err)
 	}
 
-	if err := nmc.waitForAccessPoint(ctx, active); err != nil {
+	if err := nmc.waitForActivation(ctx, active); err != nil {
 		rollback := nmc.nmObj.Call(NMInterface+".DeactivateConnection", 0, active)
 		if rollback.Err != nil {
 			return errors.Join(err, fmt.Errorf("deactivate failed access point: %w", rollback.Err))
@@ -102,32 +102,32 @@ func (nmc *NetworkManagerClient) findWifiDevice(ctx context.Context, iface strin
 	return device, nil
 }
 
-func (nmc *NetworkManagerClient) waitForAccessPoint(ctx context.Context, active dbus.ObjectPath) error {
+func (nmc *NetworkManagerClient) waitForActivation(ctx context.Context, active dbus.ObjectPath) error {
 	obj := nmc.conn.Object(NMService, active)
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		call := obj.CallWithContext(ctx, "org.freedesktop.DBus.Properties.Get", 0, activeConnectionInterface, "State")
 		if call.Err != nil {
-			return fmt.Errorf("read access point activation state: %w", call.Err)
+			return fmt.Errorf("read connection activation state: %w", call.Err)
 		}
 		var value dbus.Variant
 		if err := call.Store(&value); err != nil {
-			return fmt.Errorf("parse access point activation state: %w", err)
+			return fmt.Errorf("parse connection activation state: %w", err)
 		}
 		state, ok := value.Value().(uint32)
 		if !ok {
-			return fmt.Errorf("invalid access point activation state: %v", value.Value())
+			return fmt.Errorf("invalid connection activation state: %v", value.Value())
 		}
 		switch state {
 		case 2:
 			return nil
 		case 3, 4:
-			return fmt.Errorf("access point activation failed (state %d)", state)
+			return fmt.Errorf("connection activation failed (state %d)", state)
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("waiting for access point activation: %w", ctx.Err())
+			return fmt.Errorf("waiting for connection activation: %w", ctx.Err())
 		case <-ticker.C:
 		}
 	}

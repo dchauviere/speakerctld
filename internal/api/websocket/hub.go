@@ -60,9 +60,6 @@ func NewHub() *Hub {
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  1024,
 			WriteBufferSize: 1024,
-			CheckOrigin: func(r *http.Request) bool {
-				return true // Allow all origins for now
-			},
 		},
 	}
 
@@ -219,20 +216,20 @@ func (c *Client) writePump() {
 				c.conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""))
 				return
 			}
-			
+
 			// Marshal event to JSON
 			jsonData, err := json.Marshal(event)
 			if err != nil {
 				log.Printf("Error marshaling event: %v", err)
 				continue
 			}
-			
+
 			w, err := c.conn.NextWriter(websocket.TextMessage)
 			if err != nil {
 				log.Printf("Error getting writer: %v", err)
 				return
 			}
-			
+
 			w.Write(jsonData)
 			if err := w.Close(); err != nil {
 				log.Printf("Error closing writer: %v", err)
@@ -308,29 +305,29 @@ const (
 
 // ProgressEvent represents a firmware update progress event
 type ProgressEvent struct {
-	Status         string `json:"status"`
+	Status          string `json:"status"`
 	DownloadPercent int    `json:"download_percent"`
-	DownloadBytes  int64  `json:"download_bytes"`
-	TotalSteps     int    `json:"total_steps"`
-	CurrentStep    int    `json:"current_step"`
-	StepPercent    int    `json:"step_percent"`
-	CurrentImage   string `json:"current_image"`
-	HandlerName    string `json:"handler_name"`
-	Message        string `json:"message"`
-	Source         string `json:"source"`
+	DownloadBytes   int64  `json:"download_bytes"`
+	TotalSteps      int    `json:"total_steps"`
+	CurrentStep     int    `json:"current_step"`
+	StepPercent     int    `json:"step_percent"`
+	CurrentImage    string `json:"current_image"`
+	HandlerName     string `json:"handler_name"`
+	Message         string `json:"message"`
+	Source          string `json:"source"`
 }
 
 // StatusEvent represents a status update event
 type StatusEvent struct {
-	Status string `json:"status"`
+	Status  string `json:"status"`
 	Message string `json:"message,omitempty"`
 }
 
 // CompletedEvent represents an update completion event
 type CompletedEvent struct {
-	Success bool   `json:"success"`
-	Reboot  bool   `json:"reboot,omitempty"`
-	Message string `json:"message"`
+	Success  bool   `json:"success"`
+	Reboot   bool   `json:"reboot,omitempty"`
+	Message  string `json:"message"`
 	Duration string `json:"duration,omitempty"`
 }
 

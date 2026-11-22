@@ -33,9 +33,10 @@ type State string
 
 // State constants (must match those in internal/state package)
 const (
-	FirstBootAP State = "FIRSTBOOT_AP"
-	WifiConnect State = "WIFI_CONNECT"
-	Online      State = "ONLINE"
+	FirstBootAP  State = "FIRSTBOOT_AP"
+	WifiConnect  State = "WIFI_CONNECT"
+	Online       State = "ONLINE"
+	ConfiguredAP State = "CONFIGURED_AP"
 )
 
 // DnsmasqConfig holds the parameters for generating dnsmasq configuration
@@ -112,6 +113,13 @@ func (g *ConfigGenerator) ConfigureAccessPoint(currentState State, deviceID stri
 	return g.nmManager.client.StartAccessPoint(ctx, g.wifiInterface, ssid, password, address)
 }
 
+// ConfigureConfiguredAP activates the user-configured access point.
+func (g *ConfigGenerator) ConfigureConfiguredAP(config *storage.WifiConfig) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	return g.nmManager.client.StartAccessPoint(ctx, g.wifiInterface, config.SSID, config.PSK, FirstBootAPIP)
+}
+
 // GenerateDnsmasqConfig generates the dnsmasq configuration for AP mode.
 // It uses the template from /etc/speakerctld/dnsmasq.conf.gotmpl and generates
 // the configuration in the runtime directory.
@@ -124,7 +132,7 @@ func (g *ConfigGenerator) GenerateDnsmasqConfig(currentState State) error {
 	// Determine network settings based on state
 	var dnsmasqConfig DnsmasqConfig
 	switch currentState {
-	case FirstBootAP:
+	case FirstBootAP, ConfiguredAP:
 		dnsmasqConfig = DnsmasqConfig{
 			NetworkInterface: g.wifiInterface,
 			AccessPointIP:    FirstBootAPIP,
@@ -205,6 +213,11 @@ func (g *ConfigGenerator) ConfigureWifiClient() error {
 	}
 
 	return nil
+}
+
+// ConfigureWifiClientAndWait activates a candidate client configuration.
+func (g *ConfigGenerator) ConfigureWifiClientAndWait(config *storage.WifiConfig) error {
+	return g.nmManager.ConnectAndWait(g.wifiInterface, config.SSID, config.PSK, config.Hidden)
 }
 
 // CleanupAPConfigs removes generated access point configuration files.

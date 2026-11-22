@@ -35,6 +35,41 @@ func (s *testScanner) ScanWifiNetworks(_ context.Context, iface string) ([]netwo
 
 func (s *testScanner) Close() {}
 
+func TestAdministratorPasswordProvisioning(t *testing.T) {
+	dir := t.TempDir()
+	st := storage.NewFileStorage(dir)
+	sm := &provisioningState{}
+	h := &Handler{stateMachine: sm, storage: st, dataDir: dir}
+	send := func(body string, authenticate bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/wifi", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		if authenticate {
+			req.SetBasicAuth("admin", "admin-password")
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	if rec := send(`{"ssid":"home","adminPassword":"short"}`, false); rec.Code != http.StatusBadRequest {
+		t.Fatalf("short password status=%d", rec.Code)
+	}
+	if cfg, err := st.LoadWifiConfig(); err != nil || cfg != nil {
+		t.Fatalf("invalid provisioning saved wifi: %+v, %v", cfg, err)
+	}
+	if rec := send(`{"ssid":"home","adminPassword":"admin-password"}`, false); rec.Code != http.StatusOK {
+		t.Fatalf("provision status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if err := st.VerifyPassword("admin-password"); err != nil {
+		t.Fatal(err)
+	}
+	if rec := send(`{"ssid":"other"}`, false); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated recovery status=%d", rec.Code)
+	}
+	if rec := send(`{"ssid":"other"}`, true); rec.Code != http.StatusOK {
+		t.Fatalf("authenticated recovery status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestWifiScanEndpoint(t *testing.T) {
 	scanner := &testScanner{networks: []network.WifiNetwork{{SSID: "maison", SignalPercent: 70, Security: "wpa-psk"}}}
 	handler := &Handler{stateMachine: &provisioningState{}, networkManager: scanner, wifiInterface: "wlan-test"}
@@ -76,10 +111,14 @@ func TestWifiProvisioningValidation(t *testing.T) {
 		{"long ssid", `{"ssid":"123456789012345678901234567890123","psk":""}`, http.StatusBadRequest, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			st := storage.NewFileStorage(t.TempDir())
-			h := &Handler{stateMachine: &provisioningState{}, storage: st}
+			dir := t.TempDir()
+			st := storage.NewFileStorage(dir)
+			h := &Handler{stateMachine: &provisioningState{}, storage: st, dataDir: dir}
 			response := httptest.NewRecorder()
-			h.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/wifi", strings.NewReader(tc.body)))
+			body := strings.TrimSuffix(tc.body, "}") + `,"adminPassword":"admin-password"}`
+			req := httptest.NewRequest(http.MethodPost, "/api/wifi", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			h.ServeHTTP(response, req)
 			if response.Code != tc.status {
 				t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 			}
@@ -99,6 +138,7 @@ func TestWifiProvisioningValidation(t *testing.T) {
 
 func (s *provisioningState) CurrentState() state.State { return state.FirstBootAP }
 func (s *provisioningState) SetProvisioned() error     { s.provisioned = true; return nil }
+func (s *provisioningState) IsProvisioned() bool       { return s.provisioned }
 
 func TestWifiProvisioningLeavesTransitionToMonitor(t *testing.T) {
 	dir := t.TempDir()
@@ -110,8 +150,9 @@ func TestWifiProvisioningLeavesTransitionToMonitor(t *testing.T) {
 		t.Fatal(err)
 	}
 	sm := &provisioningState{}
-	handler := &Handler{stateMachine: sm, storage: st}
-	request := httptest.NewRequest(http.MethodPost, "/api/wifi", strings.NewReader(`{"ssid":"home","psk":"password"}`))
+	handler := &Handler{stateMachine: sm, storage: st, dataDir: dir}
+	request := httptest.NewRequest(http.MethodPost, "/api/wifi", strings.NewReader(`{"ssid":"home","psk":"password","adminPassword":"admin-password"}`))
+	request.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusOK || !sm.provisioned {

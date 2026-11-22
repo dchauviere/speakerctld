@@ -70,7 +70,7 @@ func NewHandlerWithOptions(stateMachine state.StateMachine, installer swupdate.I
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Check if we're in a valid state for firmware updates
 	currentState := h.stateMachine.CurrentState()
-	if currentState != state.Online && (currentState != state.FirstBootAP || !h.stateMachine.IsProvisioned()) {
+	if currentState != state.Online && currentState != state.ConfiguredAP && (currentState != state.FirstBootAP || !h.stateMachine.IsProvisioned()) {
 		http.Error(w, "Firmware update not available in current state", http.StatusForbidden)
 		return
 	}

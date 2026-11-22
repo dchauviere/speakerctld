@@ -236,6 +236,15 @@ input {
     font-size: 14px;
 }
 
+.form-group input[type="checkbox"] {
+    width: auto;
+    min-height: 0;
+}
+
+.form-group .btn {
+    margin-top: 8px;
+}
+
 .form-group input:focus,
 .form-group select:focus {
     border-color: var(--accent);

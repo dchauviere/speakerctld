@@ -46,6 +46,11 @@ function connect() {
         showError('Veuillez entrer un mot de passe');
         return;
     }
+    if (!document.getElementById('admin-password-group').hidden &&
+        new TextEncoder().encode(document.getElementById('admin-password').value).length < 8) {
+        showError('Le mot de passe administrateur doit contenir au moins 8 octets.');
+        return;
+    }
     
     showLoading('Connexion en cours...');
     
@@ -57,7 +62,8 @@ function connect() {
         body: JSON.stringify({
             ssid: ssid,
             psk: password,
-            hidden: !selectedNetwork
+            hidden: !selectedNetwork,
+            adminPassword: document.getElementById('admin-password').value
         })
     })
     .then(async response => {
@@ -68,6 +74,7 @@ function connect() {
     })
     .then(() => {
         document.getElementById('custom-password').value = '';
+        document.getElementById('admin-password').value = '';
         showSuccess('Configuration enregistree. Connexion au reseau en cours...');
     })
     .catch(error => {

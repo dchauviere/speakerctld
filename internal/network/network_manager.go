@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 )
@@ -66,6 +67,10 @@ func (nmc *NetworkManagerClient) Close() {
 // If psk is empty, it creates an open network connection.
 // The connection is not saved to disk (volatile = true).
 func (nmc *NetworkManagerClient) AddWifiConnection(iface, ssid, psk string, hidden bool) error {
+	return nmc.addWifiConnection(iface, ssid, psk, hidden, false)
+}
+
+func (nmc *NetworkManagerClient) addWifiConnection(iface, ssid, psk string, hidden, wait bool) error {
 	// First, cleanup any existing connections with this SSID
 	connections, err := nmc.GetConnectionsBySSID(ssid)
 	if err != nil {
@@ -113,8 +118,14 @@ func (nmc *NetworkManagerClient) AddWifiConnection(iface, ssid, psk string, hidd
 		}
 	}
 
+	ctx := context.Background()
+	if wait {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 45*time.Second)
+		defer cancel()
+	}
 	// Find wireless device
-	wirelessDevice, err := nmc.findWifiDevice(context.Background(), iface)
+	wirelessDevice, err := nmc.findWifiDevice(ctx, iface)
 	if err != nil {
 		return fmt.Errorf("failed to find wireless device: %w", err)
 	}
@@ -123,7 +134,7 @@ func (nmc *NetworkManagerClient) AddWifiConnection(iface, ssid, psk string, hidd
 	var activePath dbus.ObjectPath
 	var result map[string]dbus.Variant
 
-	call := nmc.nmObj.Call("org.freedesktop.NetworkManager.AddAndActivateConnection2", 0,
+	call := nmc.nmObj.CallWithContext(ctx, "org.freedesktop.NetworkManager.AddAndActivateConnection2", 0,
 		settings, wirelessDevice, dbus.ObjectPath("/"), map[string]dbus.Variant{"persist": dbus.MakeVariant("volatile")})
 
 	if call.Err != nil {
@@ -134,6 +145,17 @@ func (nmc *NetworkManagerClient) AddWifiConnection(iface, ssid, psk string, hidd
 		return fmt.Errorf("failed to parse response: %w", err)
 	}
 
+	if wait {
+		if err := nmc.waitForActivation(ctx, activePath); err != nil {
+			rollbackCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			rollback := nmc.nmObj.CallWithContext(rollbackCtx, NMInterface+".DeactivateConnection", 0, activePath)
+			if rollback.Err != nil {
+				return fmt.Errorf("activation failed: %v; deactivation failed: %w", err, rollback.Err)
+			}
+			return fmt.Errorf("client activation failed: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -300,6 +322,11 @@ func NewWifiConnectionManager() (*WifiConnectionManager, error) {
 // Creates a volatile connection that is not saved to disk.
 func (wcm *WifiConnectionManager) Connect(iface, ssid, psk string, hidden bool) error {
 	return wcm.client.AddWifiConnection(iface, ssid, psk, hidden)
+}
+
+// ConnectAndWait waits for NetworkManager to finish activating a client connection.
+func (wcm *WifiConnectionManager) ConnectAndWait(iface, ssid, psk string, hidden bool) error {
+	return wcm.client.addWifiConnection(iface, ssid, psk, hidden, true)
 }
 
 // Disconnect removes the connection for a specific SSID

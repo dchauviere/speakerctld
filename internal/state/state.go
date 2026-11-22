@@ -3,9 +3,10 @@ package state
 type State string
 
 const (
-	FirstBootAP State = "FIRSTBOOT_AP"
-	WifiConnect State = "WIFI_CONNECT"
-	Online      State = "ONLINE"
+	FirstBootAP  State = "FIRSTBOOT_AP"
+	WifiConnect  State = "WIFI_CONNECT"
+	Online       State = "ONLINE"
+	ConfiguredAP State = "CONFIGURED_AP"
 )
 
 /*
@@ -15,6 +16,8 @@ const (
 	WIFI_CONNECT -> FIRSTBOOT_AP
 	ONLINE -> WIFI_CONNECT
 	ONLINE -> FIRSTBOOT_AP
+	FIRSTBOOT_AP, WIFI_CONNECT, ONLINE -> CONFIGURED_AP
+	CONFIGURED_AP -> WIFI_CONNECT, FIRSTBOOT_AP
 */
 
 type StateMachine interface {

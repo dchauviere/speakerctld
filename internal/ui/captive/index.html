@@ -42,6 +42,11 @@
                 <label class="show-password"><input type="checkbox" id="show-password" onchange="togglePassword()"> Afficher le mot de passe</label>
             </div>
             <p class="security-note">Le portail est sur un reseau ouvert : le mot de passe est transmis sans chiffrement jusqu'a l'enceinte.</p>
+            <div class="form-group" id="admin-password-group">
+                <label for="admin-password">Mot de passe administrateur initial (8 à 72 octets)</label>
+                <input type="password" id="admin-password" autocomplete="new-password">
+                <p class="security-note">Ce mot de passe est transmis sans chiffrement. Utilisez le portail dans un environnement de confiance.</p>
+            </div>
             
             <div class="buttons">
                 <button class="btn" onclick="connect()">Se connecter</button>

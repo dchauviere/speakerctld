@@ -8,6 +8,7 @@ The state machine manages the following states:
 - **FIRSTBOOT_AP**: Open captive portal for initial provisioning and Wi-Fi recovery
 - **WIFI_CONNECT**: Attempting to connect to configured Wi-Fi
 - **ONLINE**: Successfully connected to Wi-Fi
+- **CONFIGURED_AP**: User-configured access point
 
 ### State Transitions
 
@@ -17,6 +18,9 @@ WIFI_CONNECT -> ONLINE (on successful connection)
 WIFI_CONNECT -> FIRSTBOOT_AP (after repeated connection failures or missing credentials)
 ONLINE -> WIFI_CONNECT (on connection loss)
 ONLINE -> FIRSTBOOT_AP (manual recovery)
+ONLINE / WIFI_CONNECT / FIRSTBOOT_AP -> CONFIGURED_AP (user configuration)
+CONFIGURED_AP -> WIFI_CONNECT (user configuration)
+CONFIGURED_AP -> FIRSTBOOT_AP (access point failure)
 ```
 
 ## Usage
@@ -97,10 +101,32 @@ Wi-Fi passwords are sent over this open portal without transport encryption;
 use the portal only in a trusted environment. Stored Wi-Fi credentials are
 written with owner-only permissions.
 
-On first boot the portal shows only the Wi-Fi selection page. Once provisioned,
-it shows settings, with a link to select Wi-Fi again. After connection failures,
+On first boot, the portal requests an administrator password along with the
+Wi-Fi credentials. The password is stored as a bcrypt hash in
+`/data/config/password` (mode 0600); use username `admin` to access settings.
+Existing provisioned devices without this file require a factory reset to set
+the initial password. The interface remains HTTP for this prototype: passwords
+and authentication are transmitted without encryption, so use it only on a
+trusted network. The open recovery portal is particularly exposed.
+
+Once provisioned, the portal shows settings, with a link to select Wi-Fi again. After connection failures,
 the portal remains active until Wi-Fi credentials are submitted again. Devices
 with a persisted legacy `FALLBACK_AP` state are migrated to `FIRSTBOOT_AP`.
+
+The settings page stores the friendly name and location in
+`/data/device/friendly_name` and `/data/device/location`. Wi-Fi settings,
+including the network hostname and mode (`client` or `ap`), are stored in
+`/data/config/wifi.json`. The hostname is also written to
+`/data/device/hostname` for the startup script and applied transiently through
+systemd-hostnamed. A blank Wi-Fi password preserves the current password;
+select the open-network option to remove it. Both configured AP and client
+mode can be open or WPA/WPA2 personal.
+
+Applying Wi-Fi settings can disconnect the browser. The daemon waits for
+NetworkManager activation, and rolls back on failure. If restoring the previous
+network fails it starts the open recovery portal. An interrupted change is
+rolled back on startup using an owner-only journal. Reconnect to the selected
+network or recovery portal and reload the page if the response is interrupted.
 
 The Wi-Fi page requests an explicit NetworkManager scan on the selected
 interface. Scanning while the AP is active depends on the radio and driver and

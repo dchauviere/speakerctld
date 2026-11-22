@@ -35,7 +35,7 @@ function switchTab(event, tabName) {
     selectedTab.setAttribute('tabindex', '0');
     
     if (tabName === 'info') {
-        loadSystemInfo();
+        refreshInfo();
     } else if (tabName === 'settings') {
         loadSettings();
     } else if (tabName === 'firmware') {
@@ -71,15 +71,85 @@ function navigateTabs(event) {
 }
 
 function loadSettings() {
-    fetch('/api/settings')
-    .then(response => response.json())
+    fetch('/api/settings/wifi')
+    .then(response => {
+        if (!response.ok) throw new Error('Impossible de charger la configuration Wi-Fi.');
+        return response.json();
+    })
     .then(data => {
-        document.getElementById('device-name').value = data.deviceName || '';
-        document.getElementById('current-ssid').value = data.currentSSID || 'Non connecte';
+        document.getElementById('wifi-name').value = data.networkName || '';
+        document.getElementById('wifi-mode').value = data.mode || 'client';
+        document.getElementById('wifi-ssid').value = data.ssid || '';
+        document.getElementById('wifi-password').value = '';
+        document.getElementById('wifi-clear-password').checked = false;
+        document.getElementById('wifi-password').placeholder = data.hasPassword ? 'Laisser vide pour conserver le mot de passe' : 'Réseau ouvert si vide';
     })
     .catch(error => {
-        console.error('Error loading settings:', error);
+        const status = document.getElementById('wifi-status');
+        status.className = 'status error';
+        status.textContent = error.message;
     });
+}
+
+async function saveDeviceField(field, id) {
+    const status = document.getElementById('device-status');
+    status.className = 'status info';
+    status.textContent = 'Enregistrement...';
+    try {
+        const response = await fetch('/api/system/device', {
+            method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({field: field, value: document.getElementById(id).value})
+        });
+        if (!response.ok) throw new Error(await response.text());
+        status.className = 'status success';
+        status.textContent = 'Enregistré.';
+        try {
+            await loadSystemInfo();
+        } catch (error) {
+            status.className = 'status error';
+            status.textContent = 'Enregistré, mais actualisation impossible : ' + error.message;
+        }
+    } catch (error) {
+        status.className = 'status error';
+        status.textContent = 'Échec : ' + error.message;
+    }
+}
+
+async function saveWifi(event) {
+    event.preventDefault();
+    const status = document.getElementById('wifi-status');
+    const button = document.getElementById('wifi-save');
+    const password = document.getElementById('wifi-password').value;
+    const clear = document.getElementById('wifi-clear-password').checked;
+    if (clear && password) {
+        status.className = 'status error';
+        status.textContent = 'Choisissez un mot de passe ou un réseau ouvert, pas les deux.';
+        return;
+    }
+    const data = {
+        networkName: document.getElementById('wifi-name').value,
+        mode: document.getElementById('wifi-mode').value,
+        ssid: document.getElementById('wifi-ssid').value
+    };
+    if (clear || password) data.psk = clear ? '' : password;
+    button.disabled = true;
+    status.className = 'status info';
+    status.textContent = 'Application en cours ; la connexion peut être interrompue.';
+    try {
+        const response = await fetch('/api/settings/wifi', {
+            method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data)
+        });
+        if (!response.ok) throw new Error(await response.text());
+        loadSettings();
+        await loadSystemInfo();
+        status.className = 'status success';
+        status.textContent = 'Configuration appliquée.';
+    } catch (error) {
+        status.className = 'status error';
+        status.textContent = 'Application non confirmée : ' + error.message;
+    } finally {
+        button.disabled = false;
+    }
 }
 
 function refreshSettings() {
@@ -582,22 +652,33 @@ function setupFileUpload() {
 }
 
 function loadSystemInfo() {
-    fetch('/api/system/info')
-    .then(response => response.json())
+    return fetch('/api/system/info')
+    .then(response => {
+        if (!response.ok) throw new Error('Impossible de charger les informations.');
+        return response.json();
+    })
     .then(data => {
-        document.getElementById('system-mode').textContent = data.mode || 'Inconnu';
-        document.getElementById('system-state').textContent = data.state || 'Inconnu';
-        document.getElementById('ip-address').textContent = data.ipAddress || 'Inconnu';
-        document.getElementById('network-ssid').textContent = data.ssid || 'Inconnu';
-        document.getElementById('configure-wifi').hidden = data.mode !== 'FIRSTBOOT_AP';
+        document.getElementById('device-name').value = data.deviceName || '';
+        document.getElementById('device-location').value = data.location || '';
+        document.getElementById('system-version').textContent = data.version || 'Inconnue';
+        document.getElementById('network-name').textContent = data.networkName || 'Non configuré';
+        document.getElementById('network-mode').textContent = data.mode === 'ap' ? "Point d'accès" : data.mode === 'client' ? 'Client' : 'Non configuré';
+        document.getElementById('ip-address').textContent = data.ipAddress || 'Non disponible';
+        document.getElementById('network-ssid').textContent = data.ssid || 'Non configuré';
+        document.getElementById('network-status').textContent = data.connected ? 'Connecté' : 'Déconnecté';
+        document.getElementById('configure-wifi').hidden = data.state !== 'FIRSTBOOT_AP';
     })
     .catch(error => {
         console.error('Error loading system info:', error);
+        const status = document.getElementById('device-status');
+        status.className = 'status error';
+        status.textContent = error.message;
+        throw error;
     });
 }
 
 function refreshInfo() {
-    loadSystemInfo();
+    loadSystemInfo().catch(() => {});
 }
 
 // Initialize - load data on page load
@@ -607,7 +688,7 @@ document.addEventListener('DOMContentLoaded', function() {
     if (activeTab) {
         const tabId = activeTab.id;
         if (tabId === 'info') {
-            loadSystemInfo();
+            refreshInfo();
         } else if (tabId === 'settings') {
             loadSettings();
         } else if (tabId === 'firmware') {

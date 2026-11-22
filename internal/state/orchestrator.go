@@ -2,7 +2,11 @@ package state
 
 import (
 	"errors"
+	"fmt"
 	"log"
+	"os"
+	"path/filepath"
+	"sync"
 
 	"github.com/dchauviere/speakerctld/internal/network"
 	"github.com/dchauviere/speakerctld/internal/storage"
@@ -16,6 +20,7 @@ type Orchestrator struct {
 	configGenerator *network.ConfigGenerator
 	systemdManager  *systemd.SystemdManager
 	deviceID        string
+	mu              sync.Mutex
 }
 
 // NewOrchestrator creates a new orchestrator with all required components.
@@ -65,6 +70,25 @@ func (o *Orchestrator) GetSystemdManager() *systemd.SystemdManager {
 // 2. Configuring NetworkManager and generating dnsmasq configuration
 // 3. Starting/stopping systemd targets
 func (o *Orchestrator) TransitionTo(target State) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.transitionTo(target)
+}
+
+// TransitionFrom ignores a stale monitor observation after a configuration change.
+func (o *Orchestrator) TransitionFrom(expected, target State, stillValid func() bool) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.stateMachine.CurrentState() != expected || !stillValid() {
+		return nil
+	}
+	return o.transitionTo(target)
+}
+
+func (o *Orchestrator) transitionTo(target State) error {
+	if o.stateMachine.CurrentState() == ConfiguredAP && target != ConfiguredAP && target != FirstBootAP {
+		return ErrInvalidTransition
+	}
 	// Check if we're already in the target state - if so, just re-apply the setup
 	// This is important for idempotent initialization on startup
 	currentState := o.stateMachine.CurrentState()
@@ -87,6 +111,15 @@ func (o *Orchestrator) TransitionTo(target State) error {
 		return o.handleWifiConnect()
 	case Online:
 		return o.handleOnline()
+	case ConfiguredAP:
+		config, err := o.storage.LoadWifiConfig()
+		if err != nil {
+			return err
+		}
+		if config == nil || config.Mode != "ap" {
+			return errors.New("configured AP has no matching Wi-Fi configuration")
+		}
+		return o.activateConfiguredAP(config)
 	default:
 		return nil
 	}
@@ -187,7 +220,17 @@ func (o *Orchestrator) ResetWifiFailures() error {
 // IncrementWifiFailures increments the Wi-Fi failure counter.
 // If the threshold is reached, it activates the captive portal.
 func (o *Orchestrator) IncrementWifiFailures() error {
+	return o.IncrementWifiFailuresIf(func() bool { return true })
+}
+
+// IncrementWifiFailuresIf rechecks a monitor observation under the network lock.
+func (o *Orchestrator) IncrementWifiFailuresIf(stillFailed func() bool) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
 	previous := o.stateMachine.CurrentState()
+	if previous != WifiConnect || !stillFailed() {
+		return nil
+	}
 	if err := o.stateMachine.IncrementWifiFailures(); err != nil {
 		return err
 	}
@@ -196,6 +239,177 @@ func (o *Orchestrator) IncrementWifiFailures() error {
 			return errors.Join(err, o.stateMachine.Transition(previous))
 		}
 	}
+	return nil
+}
+
+func (o *Orchestrator) activateConfiguredAP(config *storage.WifiConfig) error {
+	if err := o.stopAccessPointServices(); err != nil {
+		return err
+	}
+	if err := o.configGenerator.CleanupWifiConnections(); err != nil {
+		return err
+	}
+	if err := o.configGenerator.GenerateDnsmasqConfig(network.ConfiguredAP); err != nil {
+		return err
+	}
+	if err := o.configGenerator.ConfigureConfiguredAP(config); err != nil {
+		return err
+	}
+	if err := o.systemdManager.EnableTarget(systemd.TargetAP); err != nil {
+		return errors.Join(err, o.stopAccessPointServices(), o.configGenerator.CleanupWifiConnections())
+	}
+	return nil
+}
+
+func (o *Orchestrator) activateClient(config *storage.WifiConfig) error {
+	if err := o.stopAccessPointServices(); err != nil {
+		return err
+	}
+	if err := o.configGenerator.CleanupWifiConnections(); err != nil {
+		return err
+	}
+	if err := o.configGenerator.ConfigureWifiClientAndWait(config); err != nil {
+		return err
+	}
+	return o.systemdManager.EnableTarget(systemd.TargetWifiClient)
+}
+
+// ApplyWifiConfig applies a candidate and restores the previous network on failure.
+func (o *Orchestrator) ApplyWifiConfig(config *storage.WifiConfig, dataDir string) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return applyWifiChange(o.storage, dataDir, config, wifiChangeActions{
+		activateAP:       o.activateConfiguredAP,
+		activateClient:   o.activateClient,
+		activateRecovery: o.handleFirstBootAP,
+		restoreState:     o.stateMachine.(*stateMachine).restoreState,
+		setHostname:      systemd.SetTransientHostname,
+	})
+}
+
+type wifiChangeActions struct {
+	activateAP       func(*storage.WifiConfig) error
+	activateClient   func(*storage.WifiConfig) error
+	activateRecovery func() error
+	restoreState     func(*storage.SystemState) error
+	setHostname      func(string) error
+}
+
+func applyWifiChange(st storage.Storage, dataDir string, config *storage.WifiConfig, actions wifiChangeActions) error {
+	previousConfig, err := st.LoadWifiConfig()
+	if err != nil {
+		return err
+	}
+	previousState, err := st.LoadSystemState()
+	if err != nil || previousState == nil {
+		return fmt.Errorf("load previous system state: %v", err)
+	}
+	fs := storage.NewFileStorage(dataDir)
+	hostnamePath := filepath.Join(dataDir, "device", "hostname")
+	oldFile, err := os.ReadFile(hostnamePath)
+	hadHostname := err == nil
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("read previous hostname: %w", err)
+	}
+	oldHostname, err := os.Hostname()
+	if err != nil {
+		return fmt.Errorf("read current hostname: %w", err)
+	}
+	snapshot := &storage.WifiSnapshot{
+		Config: previousConfig, State: previousState, HostnameFile: string(oldFile),
+		HasHostnameFile: hadHostname, RuntimeHostname: oldHostname,
+	}
+	if err := fs.BeginWifiChange(snapshot); err != nil {
+		return fmt.Errorf("begin Wi-Fi change: %w", err)
+	}
+	networkChanged := false
+	restore := func() error {
+		var failures []error
+		canFinish := true
+		if err := fs.RestoreWifiChange(snapshot); err != nil {
+			failures = append(failures, fmt.Errorf("restore persistent configuration: %w", err))
+			canFinish = false
+		}
+		if err := actions.setHostname(oldHostname); err != nil {
+			failures = append(failures, fmt.Errorf("restore hostname: %w", err))
+			canFinish = false
+		}
+		if err := actions.restoreState(previousState); err != nil {
+			failures = append(failures, fmt.Errorf("restore system state: %w", err))
+			canFinish = false
+		}
+		var networkErr error
+		switch {
+		case !networkChanged:
+		case State(previousState.State) == Online || State(previousState.State) == WifiConnect:
+			if previousConfig == nil {
+				networkErr = errors.New("missing previous client configuration")
+			} else {
+				networkErr = actions.activateClient(previousConfig)
+			}
+		case State(previousState.State) == ConfiguredAP:
+			if previousConfig == nil {
+				networkErr = errors.New("missing previous AP configuration")
+			} else {
+				networkErr = actions.activateAP(previousConfig)
+			}
+		default:
+			networkErr = actions.activateRecovery()
+		}
+		if networkErr != nil {
+			failures = append(failures, fmt.Errorf("restore previous network: %w", networkErr))
+			fallback := *previousState
+			fallback.State = string(FirstBootAP)
+			fallback.WifiFailureCount = maxWifiFailures
+			if err := actions.restoreState(&fallback); err != nil {
+				failures = append(failures, fmt.Errorf("save recovery state: %w", err))
+				canFinish = false
+			} else if err := actions.activateRecovery(); err != nil {
+				failures = append(failures, fmt.Errorf("activate recovery portal: %w", err))
+				canFinish = false
+			}
+		}
+		if canFinish {
+			if err := fs.FinishWifiChange(); err != nil {
+				failures = append(failures, fmt.Errorf("finish Wi-Fi rollback: %w", err))
+			}
+		}
+		return errors.Join(failures...)
+	}
+	fail := func(err error) error {
+		return errors.Join(err, restore())
+	}
+	if err := actions.setHostname(config.NetworkName); err != nil {
+		return fail(err)
+	}
+	networkChanged = true
+	if config.Mode == "ap" {
+		err = actions.activateAP(config)
+	} else {
+		err = actions.activateClient(config)
+	}
+	if err != nil {
+		return fail(fmt.Errorf("activate new Wi-Fi configuration: %w", err))
+	}
+	if err := fs.SaveDeviceField("hostname", config.NetworkName); err != nil {
+		return fail(err)
+	}
+	if err := st.SaveWifiConfig(config); err != nil {
+		return fail(err)
+	}
+	next := *previousState
+	next.WifiFailureCount = 0
+	next.State = string(Online)
+	if config.Mode == "ap" {
+		next.State = string(ConfiguredAP)
+	}
+	if err := actions.restoreState(&next); err != nil {
+		return fail(err)
+	}
+	if err := fs.FinishWifiChange(); err != nil {
+		return fail(fmt.Errorf("commit Wi-Fi change: %w", err))
+	}
+	log.Printf("Wi-Fi configuration applied in mode %s", config.Mode)
 	return nil
 }
 

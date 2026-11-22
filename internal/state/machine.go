@@ -69,6 +69,21 @@ func (sm *stateMachine) CurrentState() State {
 	return sm.currentState
 }
 
+func (sm *stateMachine) restoreState(saved *storage.SystemState) error {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	if saved == nil {
+		return errors.New("missing state snapshot")
+	}
+	if err := sm.storage.SaveSystemState(saved); err != nil {
+		return err
+	}
+	sm.currentState = State(saved.State)
+	sm.provisioned = saved.Provisioned
+	sm.wifiFailures = saved.WifiFailureCount
+	return nil
+}
+
 // Transition attempts to change the current state to the target state.
 // Returns an error if the transition is not allowed or if persistence fails.
 func (sm *stateMachine) Transition(target State) error {
@@ -111,8 +126,7 @@ func (sm *stateMachine) Transition(target State) error {
 func (sm *stateMachine) validateTransition(target State) error {
 	switch sm.currentState {
 	case FirstBootAP:
-		// Only transition to WIFI_CONNECT is allowed from FIRSTBOOT_AP
-		if target != WifiConnect {
+		if target != WifiConnect && target != ConfiguredAP {
 			return ErrInvalidTransition
 		}
 		// Must be provisioned to leave FIRSTBOOT_AP
@@ -121,11 +135,16 @@ func (sm *stateMachine) validateTransition(target State) error {
 		}
 
 	case WifiConnect:
-		if target != Online && target != FirstBootAP {
+		if target != Online && target != FirstBootAP && target != ConfiguredAP {
 			return ErrInvalidTransition
 		}
 
 	case Online:
+		if target != WifiConnect && target != FirstBootAP && target != ConfiguredAP {
+			return ErrInvalidTransition
+		}
+
+	case ConfiguredAP:
 		if target != WifiConnect && target != FirstBootAP {
 			return ErrInvalidTransition
 		}

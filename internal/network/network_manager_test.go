@@ -357,6 +357,33 @@ func TestWifiClientUsesVolatileProfile(t *testing.T) {
 	}
 }
 
+func TestWifiClientWaitsForActivation(t *testing.T) {
+	manager, _, _ := startTestNetworkManager(t)
+	client, err := NewNetworkManagerClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	manager.mu.Lock()
+	manager.apState = 2
+	manager.mu.Unlock()
+	if err := client.addWifiConnection("wlan-test", "home", "test-password", false, true); err != nil {
+		t.Fatalf("activated client: %v", err)
+	}
+	manager.mu.Lock()
+	manager.apState = 4
+	manager.deactivated = false
+	manager.mu.Unlock()
+	if err := client.addWifiConnection("wlan-test", "bad", "test-password", false, true); err == nil {
+		t.Fatal("failed activation accepted")
+	}
+	manager.mu.Lock()
+	defer manager.mu.Unlock()
+	if !manager.deactivated {
+		t.Fatal("failed activation not deactivated")
+	}
+}
+
 func TestAccessPointAndDNSConfigurationAgree(t *testing.T) {
 	manager, _, _ := startTestNetworkManager(t)
 	manager.mu.Lock()

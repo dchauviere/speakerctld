@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // FileStorage implements the Storage interface using filesystem operations.
@@ -85,6 +88,63 @@ func (fs *FileStorage) SaveWifiConfig(config *WifiConfig) error {
 		return fmt.Errorf("failed to rename wifi config: %w", err)
 	}
 
+	return nil
+}
+
+// LoadDeviceField reads a user-editable device field.
+func (fs *FileStorage) LoadDeviceField(name string) (string, error) {
+	if name != "friendly_name" && name != "location" && name != "hostname" {
+		return "", fmt.Errorf("invalid device field %q", name)
+	}
+	data, err := os.ReadFile(filepath.Join(fs.dataDir, "device", name))
+	if os.IsNotExist(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read device %s: %w", name, err)
+	}
+	return strings.TrimSpace(string(data)), nil
+}
+
+// SaveDeviceField atomically saves a user-editable device field.
+func (fs *FileStorage) SaveDeviceField(name, value string) error {
+	if name != "friendly_name" && name != "location" && name != "hostname" {
+		return fmt.Errorf("invalid device field %q", name)
+	}
+	if !utf8.ValidString(value) || len(value) > 256 || strings.IndexFunc(value, unicode.IsControl) != -1 {
+		return fmt.Errorf("invalid value for device %s", name)
+	}
+	value = strings.TrimSpace(value)
+	if name == "friendly_name" && value == "" {
+		return fmt.Errorf("device name must not be empty")
+	}
+	dir := filepath.Join(fs.dataDir, "device")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return fmt.Errorf("create device directory: %w", err)
+	}
+	f, err := os.CreateTemp(dir, ".device-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create device field temp file: %w", err)
+	}
+	defer os.Remove(f.Name())
+	if err := f.Chmod(0644); err != nil {
+		f.Close()
+		return fmt.Errorf("set device field permissions: %w", err)
+	}
+	if _, err := f.WriteString(value + "\n"); err != nil {
+		f.Close()
+		return fmt.Errorf("write device field: %w", err)
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return fmt.Errorf("sync device field: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("close device field: %w", err)
+	}
+	if err := os.Rename(f.Name(), filepath.Join(dir, name)); err != nil {
+		return fmt.Errorf("replace device field: %w", err)
+	}
 	return nil
 }
 

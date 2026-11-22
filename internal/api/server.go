@@ -3,16 +3,20 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"io/fs"
 	"log"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dchauviere/speakerctld/internal/api/captive"
 	"github.com/dchauviere/speakerctld/internal/api/firmware"
+	apirequest "github.com/dchauviere/speakerctld/internal/api/request"
 	"github.com/dchauviere/speakerctld/internal/api/settings"
 	"github.com/dchauviere/speakerctld/internal/api/websocket"
 	"github.com/dchauviere/speakerctld/internal/state"
@@ -20,6 +24,7 @@ import (
 	"github.com/dchauviere/speakerctld/internal/swupdate"
 	"github.com/dchauviere/speakerctld/internal/systemd"
 	"github.com/dchauviere/speakerctld/internal/ui"
+	"golang.org/x/crypto/bcrypt"
 )
 
 // Server manages the web server for both captive portal and settings interfaces
@@ -37,6 +42,8 @@ type Server struct {
 	port              string
 	dataDir           string
 	requestReset      func() error
+	passwords         *storage.FileStorage
+	networkMu         sync.Mutex
 }
 
 // SetFactoryReset installs the shared factory reset trigger.
@@ -44,10 +51,15 @@ func (s *Server) SetFactoryReset(request func() error) {
 	s.requestReset = request
 }
 
+// SetWifiApply installs the orchestrated network configuration operation.
+func (s *Server) SetWifiApply(apply func(*storage.WifiConfig) error) {
+	s.settingsHandler.SetWifiApply(apply)
+}
+
 // NewServer creates a new API server that manages the web interface
 func NewServer(
 	stateMachine state.StateMachine,
-	storage storage.Storage,
+	st storage.Storage,
 	systemdManager *systemd.SystemdManager,
 	wifiInterface string,
 	port string,
@@ -56,13 +68,17 @@ func NewServer(
 	description string,
 ) (*Server, error) {
 
+	if dataDir == "" {
+		dataDir = "/data"
+	}
 	s := &Server{
 		stateMachine:   stateMachine,
-		storage:        storage,
+		storage:        st,
 		systemdManager: systemdManager,
 		wifiInterface:  wifiInterface,
 		port:           port,
 		dataDir:        dataDir,
+		passwords:      storage.NewFileStorage(dataDir),
 	}
 
 	// Create SWUpdate installer
@@ -77,7 +93,7 @@ func NewServer(
 	// Create captive portal handler
 	captiveHandler, err := captive.NewHandler(
 		stateMachine,
-		storage,
+		st,
 		systemdManager,
 		wifiInterface,
 	)
@@ -85,13 +101,13 @@ func NewServer(
 		return nil, err
 	}
 	s.captiveHandler = captiveHandler
+	s.captiveHandler.SetDataDir(dataDir)
 
 	// Create settings handler
-	s.settingsHandler = settings.NewHandler(stateMachine, storage)
+	s.settingsHandler = settings.NewHandler(stateMachine, st)
 	s.settingsHandler.SetBranding(name, description)
-	if dataDir != "" {
-		s.settingsHandler.SetDataDir(dataDir)
-	}
+	s.settingsHandler.SetDataDir(dataDir)
+	s.settingsHandler.SetWifiInterface(wifiInterface)
 
 	// Create firmware handler
 	if swupdateInstaller != nil {
@@ -153,7 +169,7 @@ func (s *Server) createHandler() http.Handler {
 			} else {
 				s.captiveHandler.ServeHTTP(w, r)
 			}
-		case state.Online:
+		case state.Online, state.ConfiguredAP:
 			s.settingsHandler.ServeHTTP(w, r)
 		case state.WifiConnect:
 			// In connecting state, show a connecting page or redirect
@@ -204,7 +220,7 @@ func (s *Server) createHandler() http.Handler {
 	// Static files for settings
 	mux.HandleFunc("/static/settings.css", func(w http.ResponseWriter, r *http.Request) {
 		currentState := s.stateMachine.CurrentState()
-		if currentState == state.Online || (currentState == state.FirstBootAP && s.stateMachine.IsProvisioned()) {
+		if currentState == state.Online || currentState == state.ConfiguredAP || (currentState == state.FirstBootAP && s.stateMachine.IsProvisioned()) {
 			s.settingsHandler.ServeHTTP(w, r)
 		} else {
 			http.NotFound(w, r)
@@ -213,7 +229,7 @@ func (s *Server) createHandler() http.Handler {
 
 	mux.HandleFunc("/static/settings.js", func(w http.ResponseWriter, r *http.Request) {
 		currentState := s.stateMachine.CurrentState()
-		if currentState == state.Online || (currentState == state.FirstBootAP && s.stateMachine.IsProvisioned()) {
+		if currentState == state.Online || currentState == state.ConfiguredAP || (currentState == state.FirstBootAP && s.stateMachine.IsProvisioned()) {
 			s.settingsHandler.ServeHTTP(w, r)
 		} else {
 			http.NotFound(w, r)
@@ -230,6 +246,10 @@ func (s *Server) createHandler() http.Handler {
 	})
 
 	mux.HandleFunc("/api/wifi", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			s.networkMu.Lock()
+			defer s.networkMu.Unlock()
+		}
 		if s.stateMachine.CurrentState() == state.FirstBootAP {
 			s.captiveHandler.ServeHTTP(w, r)
 		} else {
@@ -238,14 +258,21 @@ func (s *Server) createHandler() http.Handler {
 	})
 
 	// API endpoints for settings
-	mux.HandleFunc("/api/settings", func(w http.ResponseWriter, r *http.Request) {
+	settingsRoute := func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/settings/wifi" && r.Method == http.MethodPost {
+			s.networkMu.Lock()
+			defer s.networkMu.Unlock()
+		}
 		currentState := s.stateMachine.CurrentState()
-		if currentState == state.Online || (currentState == state.FirstBootAP && s.stateMachine.IsProvisioned()) {
+		if currentState == state.Online || currentState == state.ConfiguredAP || (currentState == state.FirstBootAP && s.stateMachine.IsProvisioned()) {
 			s.settingsHandler.ServeHTTP(w, r)
 		} else {
 			http.Error(w, "Not available in current state", http.StatusForbidden)
 		}
-	})
+	}
+	mux.HandleFunc("/api/settings", settingsRoute)
+	mux.HandleFunc("/api/settings/wifi", settingsRoute)
+	mux.HandleFunc("/api/system/device", settingsRoute)
 
 	mux.HandleFunc("/api/system/factory-reset", s.handleFactoryReset)
 
@@ -257,19 +284,12 @@ func (s *Server) createHandler() http.Handler {
 		w.Write([]byte(`{"status":"ok"}`))
 	})
 
-	mux.HandleFunc("/api/system/info", func(w http.ResponseWriter, r *http.Request) {
-		currentState := s.stateMachine.CurrentState()
-		if currentState == state.Online || (currentState == state.FirstBootAP && s.stateMachine.IsProvisioned()) {
-			s.settingsHandler.ServeHTTP(w, r)
-		} else {
-			http.Error(w, "Not available in current state", http.StatusForbidden)
-		}
-	})
+	mux.HandleFunc("/api/system/info", settingsRoute)
 
 	// Legacy routes for backward compatibility - route to firmware handler if available, else to settings handler
 	mux.HandleFunc("/api/firmware/info", func(w http.ResponseWriter, r *http.Request) {
 		currentState := s.stateMachine.CurrentState()
-		if currentState != state.Online && (currentState != state.FirstBootAP || !s.stateMachine.IsProvisioned()) {
+		if currentState != state.Online && currentState != state.ConfiguredAP && (currentState != state.FirstBootAP || !s.stateMachine.IsProvisioned()) {
 			http.Error(w, "Not available in current state", http.StatusForbidden)
 			return
 		}
@@ -285,7 +305,7 @@ func (s *Server) createHandler() http.Handler {
 
 	mux.HandleFunc("/api/firmware/check", func(w http.ResponseWriter, r *http.Request) {
 		currentState := s.stateMachine.CurrentState()
-		if currentState != state.Online && (currentState != state.FirstBootAP || !s.stateMachine.IsProvisioned()) {
+		if currentState != state.Online && currentState != state.ConfiguredAP && (currentState != state.FirstBootAP || !s.stateMachine.IsProvisioned()) {
 			http.Error(w, "Not available in current state", http.StatusForbidden)
 			return
 		}
@@ -299,12 +319,42 @@ func (s *Server) createHandler() http.Handler {
 		}
 	})
 
-	return mux
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions && !apirequest.SameOrigin(r) {
+			http.Error(w, "Invalid origin", http.StatusForbidden)
+			return
+		}
+		if s.passwords != nil && r.URL.Path != "/api/system/ping" && r.URL.Path != "/rebooting" {
+			initial := !s.stateMachine.IsProvisioned() && s.stateMachine.CurrentState() == state.FirstBootAP
+			public := r.URL.Path == "/" || r.URL.Path == "/api/wifi" || r.URL.Path == "/api/wifi/scan" ||
+				r.URL.Path == "/static/captive.js" || r.URL.Path == "/static/captive.css" ||
+				r.URL.Path == "/gen_204" || r.URL.Path == "/generate_204" || r.URL.Path == "/hotspot_detect.html" ||
+				r.URL.Path == "/connecttest.txt" || r.URL.Path == "/ncsi.txt"
+			if !(initial && public) {
+				user, password, ok := r.BasicAuth()
+				var authErr error
+				if ok && user == "admin" && len(password) >= 8 && len(password) <= 72 {
+					authErr = s.passwords.VerifyPassword(password)
+					if authErr != nil && !errors.Is(authErr, bcrypt.ErrMismatchedHashAndPassword) && !errors.Is(authErr, os.ErrNotExist) {
+						log.Printf("Error reading administrator credential: %v", authErr)
+						http.Error(w, "Impossible de vérifier le mot de passe administrateur", http.StatusInternalServerError)
+						return
+					}
+				}
+				if !ok || user != "admin" || len(password) < 8 || len(password) > 72 || authErr != nil {
+					w.Header().Set("WWW-Authenticate", `Basic realm="Speakerctld", charset="UTF-8"`)
+					http.Error(w, "Authentification requise. Si aucun mot de passe n'a été configuré, réinitialisez l'enceinte.", http.StatusUnauthorized)
+					return
+				}
+			}
+		}
+		mux.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) handleFactoryReset(w http.ResponseWriter, r *http.Request) {
 	currentState := s.stateMachine.CurrentState()
-	if currentState != state.Online && (currentState != state.FirstBootAP || !s.stateMachine.IsProvisioned()) {
+	if currentState != state.Online && currentState != state.ConfiguredAP && (currentState != state.FirstBootAP || !s.stateMachine.IsProvisioned()) {
 		http.Error(w, "Not available in current state", http.StatusForbidden)
 		return
 	}

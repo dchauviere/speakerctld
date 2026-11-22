@@ -7,9 +7,12 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 
 	"github.com/dchauviere/speakerctld/internal/state"
 	"github.com/dchauviere/speakerctld/internal/storage"
@@ -18,25 +21,34 @@ import (
 
 // Handler handles HTTP requests for the settings API
 type Handler struct {
-	stateMachine state.StateMachine
-	storage      storage.Storage
-	dataDir      string
-	assets       fs.FS
-	name         string
-	description  string
+	stateMachine  state.StateMachine
+	storage       storage.Storage
+	dataDir       string
+	assets        fs.FS
+	name          string
+	description   string
+	wifiInterface string
+	applyWifi     func(*storage.WifiConfig) error
 }
 
 // NewHandler creates a new settings API handler
 func NewHandler(stateMachine state.StateMachine, storage storage.Storage) *Handler {
 	return &Handler{
-		stateMachine: stateMachine,
-		storage:      storage,
-		dataDir:      "/data",
-		assets:       ui.SettingsAssets(),
-		name:         ui.DefaultName,
-		description:  ui.DefaultDescription,
+		stateMachine:  stateMachine,
+		storage:       storage,
+		dataDir:       "/data",
+		assets:        ui.SettingsAssets(),
+		name:          ui.DefaultName,
+		description:   ui.DefaultDescription,
+		wifiInterface: "wlan0",
 	}
 }
+
+// SetWifiInterface selects the interface used to report the network address.
+func (h *Handler) SetWifiInterface(name string) { h.wifiInterface = name }
+
+// SetWifiApply installs the network configuration transaction.
+func (h *Handler) SetWifiApply(apply func(*storage.WifiConfig) error) { h.applyWifi = apply }
 
 // SetBranding configures the name and description displayed on the settings page.
 func (h *Handler) SetBranding(name, description string) {
@@ -53,7 +65,7 @@ func (h *Handler) SetDataDir(dataDir string) {
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// The captive portal serves settings only after provisioning.
 	currentState := h.stateMachine.CurrentState()
-	if currentState != state.Online && (currentState != state.FirstBootAP || !h.stateMachine.IsProvisioned()) {
+	if currentState != state.Online && currentState != state.ConfiguredAP && (currentState != state.FirstBootAP || !h.stateMachine.IsProvisioned()) {
 		http.Error(w, "Settings API not available in current state", http.StatusForbidden)
 		return
 	}
@@ -69,6 +81,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.handleFirmwareCheck(w, r)
 	case r.URL.Path == "/api/system/info":
 		h.handleSystemInfo(w, r)
+	case r.URL.Path == "/api/system/device":
+		h.handleDeviceField(w, r)
+	case r.URL.Path == "/api/settings/wifi":
+		h.handleWifiSettings(w, r)
 	case r.URL.Path == "/static/settings.css":
 		h.serveStaticFile(w, r, "settings/settings.css")
 	case r.URL.Path == "/static/settings.js":
@@ -164,6 +180,8 @@ func (h *Handler) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	deviceInfo, err := h.getDeviceInfo()
 	if err != nil {
 		log.Printf("Error loading device info: %v", err)
+		http.Error(w, "Failed to load device information", http.StatusInternalServerError)
+		return
 	}
 
 	// Prepare response
@@ -241,38 +259,57 @@ func (h *Handler) handleSystemInfo(w http.ResponseWriter, r *http.Request) {
 	wifiConfig, err := h.storage.LoadWifiConfig()
 	if err != nil {
 		log.Printf("Error loading WiFi config: %v", err)
+		http.Error(w, "Failed to load WiFi configuration", http.StatusInternalServerError)
+		return
 	}
-
-	// Load system state
-	sysState, err := h.storage.LoadSystemState()
+	fs := storage.NewFileStorage(h.dataDir)
+	name, err := fs.LoadDeviceField("friendly_name")
 	if err != nil {
-		log.Printf("Error loading system state: %v", err)
+		log.Printf("Error loading device name: %v", err)
+		http.Error(w, "Failed to load device name", http.StatusInternalServerError)
+		return
 	}
-
-	// Get IP address (placeholder)
-	ipAddress := h.getIPAddress()
-
-	// Prepare response
-	systemInfo := ui.SystemInfo{
-		Mode:      string(h.stateMachine.CurrentState()),
-		State:     "OK",
-		IPAddress: ipAddress,
-		SSID:      "",
+	location, err := fs.LoadDeviceField("location")
+	if err != nil {
+		log.Printf("Error loading location: %v", err)
+		http.Error(w, "Failed to load device location", http.StatusInternalServerError)
+		return
 	}
-
-	if sysState != nil {
-		systemInfo.State = sysState.State
+	version, err := readVersion("/etc/os-release")
+	if err != nil {
+		log.Printf("Error reading operating system version: %v", err)
+		http.Error(w, "Failed to read system version", http.StatusInternalServerError)
+		return
 	}
-
+	ip, err := interfaceAddress(h.wifiInterface)
+	if err != nil {
+		log.Printf("Error reading WiFi interface: %v", err)
+		http.Error(w, "Failed to read WiFi interface", http.StatusInternalServerError)
+		return
+	}
+	result := struct {
+		DeviceName  string `json:"deviceName"`
+		Location    string `json:"location"`
+		Version     string `json:"version"`
+		NetworkName string `json:"networkName"`
+		Mode        string `json:"mode"`
+		State       string `json:"state"`
+		IPAddress   string `json:"ipAddress"`
+		SSID        string `json:"ssid"`
+		Connected   bool   `json:"connected"`
+	}{DeviceName: name, Location: location, Version: version, IPAddress: ip,
+		State: string(h.stateMachine.CurrentState())}
 	if wifiConfig != nil {
-		systemInfo.SSID = wifiConfig.SSID
+		result.NetworkName, result.Mode, result.SSID = wifiConfig.NetworkName, wifiConfig.Mode, wifiConfig.SSID
+		if result.Mode == "" {
+			result.Mode = "client"
+		}
+		result.Connected = ip != "" && ((result.Mode == "ap" && h.stateMachine.CurrentState() == state.ConfiguredAP) ||
+			(result.Mode == "client" && h.stateMachine.CurrentState() == state.Online))
 	}
-
-	// Set content type
 	w.Header().Set("Content-Type", "application/json")
-
-	// Return JSON response
-	if err := json.NewEncoder(w).Encode(systemInfo); err != nil {
+	w.Header().Set("Cache-Control", "no-store")
+	if err := json.NewEncoder(w).Encode(result); err != nil {
 		log.Printf("Error encoding system info: %v", err)
 	}
 }
@@ -283,7 +320,56 @@ func (h *Handler) getDeviceInfo() (*storage.DeviceInfo, error) {
 	return fs.LoadDeviceInfo()
 }
 
-// getIPAddress returns the current IP address (placeholder)
-func (h *Handler) getIPAddress() string {
-	return "192.168.1.100"
+func readVersion(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, "VERSION_ID=") {
+			raw := strings.TrimSpace(strings.TrimPrefix(line, "VERSION_ID="))
+			if strings.HasPrefix(raw, "\"") {
+				return strconv.Unquote(raw)
+			}
+			return strings.Trim(raw, "'"), nil
+		}
+	}
+	return "", nil
+}
+
+func interfaceAddress(name string) (string, error) {
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		return "", err
+	}
+	var iface *net.Interface
+	for i := range interfaces {
+		if interfaces[i].Name == name {
+			iface = &interfaces[i]
+			break
+		}
+	}
+	if iface == nil {
+		log.Printf("Wi-Fi interface %s is unavailable", name)
+		return "", nil
+	}
+	if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+		return "", nil
+	}
+	addrs, err := iface.Addrs()
+	if err != nil {
+		return "", err
+	}
+	var ipv6 string
+	for _, addr := range addrs {
+		if ipNet, ok := addr.(*net.IPNet); ok && ipNet.IP.IsGlobalUnicast() && !ipNet.IP.IsLinkLocalUnicast() {
+			if ipNet.IP.To4() != nil {
+				return ipNet.IP.String(), nil
+			}
+			if ipv6 == "" {
+				ipv6 = ipNet.IP.String()
+			}
+		}
+	}
+	return ipv6, nil
 }

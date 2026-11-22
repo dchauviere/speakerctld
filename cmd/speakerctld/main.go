@@ -17,6 +17,7 @@ import (
 	"github.com/dchauviere/speakerctld/internal/factoryreset"
 	"github.com/dchauviere/speakerctld/internal/state"
 	"github.com/dchauviere/speakerctld/internal/storage"
+	"github.com/dchauviere/speakerctld/internal/systemd"
 	"github.com/dchauviere/speakerctld/internal/ui"
 )
 
@@ -66,6 +67,9 @@ func NewSpeakerCtld(wifiInterface, port, dataDir, name, description string) (*Sp
 		return nil, fmt.Errorf("recover factory reset: %w", err)
 	}
 	st := storage.NewFileStorage(dataDir)
+	if err := recoverWifiChange(st, systemd.SetTransientHostname); err != nil {
+		return nil, fmt.Errorf("recover interrupted Wi-Fi change: %w", err)
+	}
 
 	// Generate a device ID from MAC address (for unique AP SSID)
 	deviceID := generateDeviceID()
@@ -93,6 +97,9 @@ func NewSpeakerCtld(wifiInterface, port, dataDir, name, description string) (*Sp
 		apiServer = nil
 	} else {
 		apiServer.SetFactoryReset(reset.Request)
+		apiServer.SetWifiApply(func(config *storage.WifiConfig) error {
+			return orchestrator.ApplyWifiConfig(config, dataDir)
+		})
 	}
 
 	return &SpeakerCtld{
@@ -106,6 +113,28 @@ func NewSpeakerCtld(wifiInterface, port, dataDir, name, description string) (*Sp
 		resetButton:   "/dev/input/event0",
 		resetHold:     10 * time.Second,
 	}, nil
+}
+
+func recoverWifiChange(st *storage.FileStorage, setHostname func(string) error) error {
+	snapshot, err := st.LoadWifiChange()
+	if err != nil || snapshot == nil {
+		return err
+	}
+	if snapshot.State.State == string(state.Online) {
+		snapshot.State.State = string(state.WifiConnect)
+		snapshot.State.WifiFailureCount = 0
+	}
+	if err := st.RestoreWifiChange(snapshot); err != nil {
+		return err
+	}
+	if err := setHostname(snapshot.RuntimeHostname); err != nil {
+		return err
+	}
+	if err := st.FinishWifiChange(); err != nil {
+		return err
+	}
+	log.Print("Recovered interrupted Wi-Fi configuration")
+	return nil
 }
 
 // Run starts the main application loop.
@@ -259,6 +288,10 @@ func (s *SpeakerCtld) handleStateTransitions() {
 	case state.Online:
 		s.handleOnlineState(hasCredentials, wifiConnected)
 
+	case state.ConfiguredAP:
+		if !wifiConnected {
+			_ = s.transitionFrom(state.ConfiguredAP, state.FirstBootAP, "configured access point unavailable", func() bool { return !s.isWiFiConnected() })
+		}
 	}
 }
 
@@ -276,7 +309,9 @@ func (s *SpeakerCtld) handleFirstBootAPState(hasCredentials, wifiConnected bool)
 	// If we have credentials and are provisioned, try to connect
 	if hasCredentials && s.orchestrator.WifiFailureCount() == 0 {
 		log.Println("Credentials available, attempting to transition to WIFI_CONNECT")
-		_ = s.transitionTo(state.WifiConnect, "credentials available")
+		_ = s.transitionFrom(state.FirstBootAP, state.WifiConnect, "credentials available", func() bool {
+			return s.hasWiFiCredentials() && s.orchestrator.IsProvisioned() && s.orchestrator.WifiFailureCount() == 0
+		})
 	}
 }
 
@@ -286,7 +321,7 @@ func (s *SpeakerCtld) handleWifiConnectState(hasCredentials, wifiConnected bool)
 	if !hasCredentials {
 		// Lost credentials, go back to provisioning
 		log.Println("Credentials lost, falling back to FIRSTBOOT_AP")
-		_ = s.transitionTo(state.FirstBootAP, "credentials lost")
+		_ = s.transitionFrom(state.WifiConnect, state.FirstBootAP, "credentials lost", func() bool { return !s.hasWiFiCredentials() })
 		return
 	}
 
@@ -294,7 +329,7 @@ func (s *SpeakerCtld) handleWifiConnectState(hasCredentials, wifiConnected bool)
 	if wifiConnected {
 		// WiFi is connected, transition to ONLINE
 		log.Println("WiFi connected, transitioning to ONLINE")
-		_ = s.transitionTo(state.Online, "wifi connected")
+		_ = s.transitionFrom(state.WifiConnect, state.Online, "wifi connected", s.isWiFiConnected)
 	} else {
 		// WiFi not connected, check failure count
 		failures := s.orchestrator.WifiFailureCount()
@@ -302,7 +337,15 @@ func (s *SpeakerCtld) handleWifiConnectState(hasCredentials, wifiConnected bool)
 
 		// Increment failure counter - this may trigger a return to the captive portal
 		// if threshold is reached (handled in orchestrator)
-		if err := s.orchestrator.IncrementWifiFailures(); err != nil {
+		var err error
+		if guarded, ok := s.orchestrator.(interface {
+			IncrementWifiFailuresIf(func() bool) error
+		}); ok {
+			err = guarded.IncrementWifiFailuresIf(func() bool { return !s.isWiFiConnected() })
+		} else {
+			err = s.orchestrator.IncrementWifiFailures()
+		}
+		if err != nil {
 			log.Printf("Error incrementing failure counter: %v", err)
 		}
 	}
@@ -313,14 +356,14 @@ func (s *SpeakerCtld) handleOnlineState(hasCredentials, wifiConnected bool) {
 	// If WiFi disconnects, go back to WIFI_CONNECT
 	if !wifiConnected {
 		log.Println("WiFi disconnected from ONLINE state, transitioning to WIFI_CONNECT")
-		_ = s.transitionTo(state.WifiConnect, "wifi disconnected")
+		_ = s.transitionFrom(state.Online, state.WifiConnect, "wifi disconnected", func() bool { return !s.isWiFiConnected() })
 		return
 	}
 }
 
 // transitionTo attempts to transition to the target state with a reason.
 // It uses the Orchestrator which handles state transition, config generation, and systemd activation.
-func (s *SpeakerCtld) transitionTo(target state.State, reason string) error {
+func (s *SpeakerCtld) transitionFrom(expected, target state.State, reason string, stillValid func() bool) error {
 	currentState := s.orchestrator.CurrentState()
 
 	if currentState == target {
@@ -332,7 +375,15 @@ func (s *SpeakerCtld) transitionTo(target state.State, reason string) error {
 
 	// Use the Orchestrator to perform the transition
 	// This handles state validation, config generation, and systemd target activation
-	if err := s.orchestrator.TransitionTo(target); err != nil {
+	var err error
+	if guarded, ok := s.orchestrator.(interface {
+		TransitionFrom(state.State, state.State, func() bool) error
+	}); ok {
+		err = guarded.TransitionFrom(expected, target, stillValid)
+	} else {
+		err = s.orchestrator.TransitionTo(target)
+	}
+	if err != nil {
 		log.Printf("State transition failed: %v", err)
 		return err
 	}
@@ -352,7 +403,13 @@ func (s *SpeakerCtld) syncSystemdTargetForState(target state.State) error {
 	case state.FirstBootAP:
 		// These states need config generation and AP target activation
 		return s.orchestrator.TransitionTo(target)
-	case state.WifiConnect, state.Online:
+	case state.WifiConnect, state.ConfiguredAP:
+		if err := s.orchestrator.TransitionTo(target); err != nil {
+			log.Printf("Initial Wi-Fi setup failed; starting recovery portal: %v", err)
+			return s.orchestrator.TransitionTo(state.FirstBootAP)
+		}
+		return nil
+	case state.Online:
 		// These states need wifi-client target activation
 		return s.orchestrator.TransitionTo(target)
 	default:

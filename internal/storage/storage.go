@@ -2,9 +2,11 @@ package storage
 
 // WifiConfig contains the Wi-Fi network configuration.
 type WifiConfig struct {
-	SSID   string `json:"ssid"`
-	PSK    string `json:"psk,omitempty"`
-	Hidden bool   `json:"hidden,omitempty"`
+	SSID        string `json:"ssid"`
+	PSK         string `json:"psk,omitempty"`
+	Hidden      bool   `json:"hidden,omitempty"`
+	NetworkName string `json:"networkName,omitempty"`
+	Mode        string `json:"mode,omitempty"`
 }
 
 // SystemState contains the persistent system state.

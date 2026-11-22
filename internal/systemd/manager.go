@@ -51,6 +51,23 @@ func (m *SystemdManager) Close() {
 	}
 }
 
+// SetTransientHostname applies a hostname without modifying /etc/hostname.
+func SetTransientHostname(hostname string) error {
+	conn, err := dbus.ConnectSystemBus()
+	if err != nil {
+		return fmt.Errorf("connect to system bus for hostname: %w", err)
+	}
+	defer conn.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	obj := conn.Object("org.freedesktop.hostname1", "/org/freedesktop/hostname1")
+	if err := obj.CallWithContext(ctx, "org.freedesktop.hostname1.SetHostname", 0, hostname, false).Err; err != nil {
+		return fmt.Errorf("set transient hostname: %w", err)
+	}
+	log.Printf("Transient hostname set to %s", hostname)
+	return nil
+}
+
 // StartUnit starts a systemd unit.
 func (m *SystemdManager) StartUnit(unitName string) error {
 	if err := m.runUnitJob("StartUnit", unitName); err != nil {

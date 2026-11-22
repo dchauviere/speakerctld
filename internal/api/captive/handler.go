@@ -1,9 +1,11 @@
 package captive
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -11,14 +13,17 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
+	apirequest "github.com/dchauviere/speakerctld/internal/api/request"
 	"github.com/dchauviere/speakerctld/internal/network"
 	"github.com/dchauviere/speakerctld/internal/state"
 	"github.com/dchauviere/speakerctld/internal/storage"
 	"github.com/dchauviere/speakerctld/internal/systemd"
 	"github.com/dchauviere/speakerctld/internal/ui"
+	"golang.org/x/crypto/bcrypt"
 )
 
 // Handler handles HTTP requests for the captive portal API
@@ -29,6 +34,8 @@ type Handler struct {
 	networkManager wifiScanner
 	wifiInterface  string
 	assets         fs.FS
+	dataDir        string
+	provisionMu    sync.Mutex
 }
 
 type wifiScanner interface {
@@ -46,6 +53,7 @@ func NewHandler(stateMachine state.StateMachine, storage storage.Storage,
 		systemdManager: systemdManager,
 		wifiInterface:  wifiInterface,
 		assets:         ui.CaptiveAssets(),
+		dataDir:        "/data",
 	}
 
 	// Initialize network manager (optional - may fail if NetworkManager not running)
@@ -57,6 +65,9 @@ func NewHandler(stateMachine state.StateMachine, storage storage.Storage,
 
 	return handler, nil
 }
+
+// SetDataDir selects the persistent data directory.
+func (h *Handler) SetDataDir(dir string) { h.dataDir = dir }
 
 // ServeHTTP implements http.Handler for the captive portal API
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -101,6 +112,9 @@ func (h *Handler) serveCaptivePortal(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.Error(w, "Failed to read captive portal page", http.StatusInternalServerError)
 		return
+	}
+	if h.stateMachine.IsProvisioned() {
+		data = bytes.Replace(data, []byte(`id="admin-password-group"`), []byte(`id="admin-password-group" hidden`), 1)
 	}
 
 	_, err = w.Write(data)
@@ -180,13 +194,13 @@ func (h *Handler) handleWifiConnect(w http.ResponseWriter, r *http.Request) {
 
 	// Parse request body
 	var request struct {
-		SSID   string `json:"ssid"`
-		PSK    string `json:"psk"`
-		Hidden bool   `json:"hidden"`
+		SSID          string `json:"ssid"`
+		PSK           string `json:"psk"`
+		Hidden        bool   `json:"hidden"`
+		AdminPassword string `json:"adminPassword"`
 	}
 
-	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-		http.Error(w, "Invalid request body", http.StatusBadRequest)
+	if !apirequest.DecodeJSON(w, r, &request) {
 		return
 	}
 
@@ -200,11 +214,46 @@ func (h *Handler) handleWifiConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	h.provisionMu.Lock()
+	defer h.provisionMu.Unlock()
+	if !h.stateMachine.IsProvisioned() {
+		if len(request.AdminPassword) < 8 || len(request.AdminPassword) > 72 {
+			http.Error(w, "Le mot de passe administrateur doit contenir 8 à 72 octets", http.StatusBadRequest)
+			return
+		}
+		if err := storage.NewFileStorage(h.dataDir).SetInitialPassword(request.AdminPassword); err != nil {
+			log.Printf("Error setting administrator password: %v", err)
+			if errors.Is(err, bcrypt.ErrMismatchedHashAndPassword) {
+				http.Error(w, "Mot de passe administrateur incorrect", http.StatusUnauthorized)
+			} else {
+				http.Error(w, "Impossible d'enregistrer le mot de passe administrateur", http.StatusInternalServerError)
+			}
+			return
+		}
+	} else {
+		user, password, ok := r.BasicAuth()
+		if !ok || user != "admin" || storage.NewFileStorage(h.dataDir).VerifyPassword(password) != nil {
+			w.Header().Set("WWW-Authenticate", `Basic realm="Speakerctld", charset="UTF-8"`)
+			http.Error(w, "Authentification requise", http.StatusUnauthorized)
+			return
+		}
+	}
+
 	// Store WiFi configuration
 	wifiConfig := &storage.WifiConfig{
 		SSID:   request.SSID,
 		PSK:    request.PSK,
 		Hidden: request.Hidden,
+		Mode:   "client",
+	}
+	previous, err := h.storage.LoadWifiConfig()
+	if err != nil {
+		log.Printf("Error loading WiFi config: %v", err)
+		http.Error(w, "Failed to load WiFi configuration", http.StatusInternalServerError)
+		return
+	}
+	if previous != nil {
+		wifiConfig.NetworkName = previous.NetworkName
 	}
 
 	if err := h.storage.SaveWifiConfig(wifiConfig); err != nil {

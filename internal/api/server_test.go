@@ -110,7 +110,11 @@ func TestPortalRoutesByProvisioning(t *testing.T) {
 }
 
 func TestPortalWifiSubmissionEnablesRetry(t *testing.T) {
-	st := storage.NewFileStorage(t.TempDir())
+	dir := t.TempDir()
+	st := storage.NewFileStorage(dir)
+	if err := st.SetInitialPassword("admin-password"); err != nil {
+		t.Fatal(err)
+	}
 	if err := st.SaveSystemState(&storage.SystemState{
 		State: string(state.FirstBootAP), Provisioned: true, WifiFailureCount: 3,
 	}); err != nil {
@@ -125,9 +129,13 @@ func TestPortalWifiSubmissionEnablesRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ch.Close()
+	ch.SetDataDir(dir)
 	s := &Server{stateMachine: sm, captiveHandler: ch, settingsHandler: settings.NewHandler(sm, st)}
 	recorder := httptest.NewRecorder()
-	s.createHandler().ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/api/wifi", strings.NewReader(`{"ssid":"home","psk":"password"}`)))
+	request := httptest.NewRequest(http.MethodPost, "/api/wifi", strings.NewReader(`{"ssid":"home","psk":"password"}`))
+	request.SetBasicAuth("admin", "admin-password")
+	request.Header.Set("Content-Type", "application/json")
+	s.createHandler().ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusOK || sm.WifiFailureCount() != 0 {
 		t.Fatalf("WiFi submission failed: status=%d failures=%d", recorder.Code, sm.WifiFailureCount())
 	}
@@ -138,5 +146,58 @@ func TestPortalWifiSubmissionEnablesRetry(t *testing.T) {
 	config, err := st.LoadWifiConfig()
 	if err != nil || config == nil || config.SSID != "home" {
 		t.Fatalf("WiFi configuration not saved: config=%v error=%v", config, err)
+	}
+}
+
+func TestAdministratorAuthentication(t *testing.T) {
+	dir := t.TempDir()
+	st := storage.NewFileStorage(dir)
+	if err := st.SaveSystemState(&storage.SystemState{State: string(state.Online), Provisioned: true}); err != nil {
+		t.Fatal(err)
+	}
+	sm, err := state.NewStateMachine(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := settings.NewHandler(sm, st)
+	s := &Server{stateMachine: sm, settingsHandler: h, passwords: st}
+	handler := s.createHandler()
+	for _, tc := range []struct {
+		name, user, password string
+		status               int
+	}{
+		{"missing password file", "admin", "admin-password", http.StatusUnauthorized},
+		{"anonymous", "", "", http.StatusUnauthorized},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			if tc.user != "" {
+				req.SetBasicAuth(tc.user, tc.password)
+			}
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != tc.status {
+				t.Fatalf("status=%d", rec.Code)
+			}
+		})
+	}
+	if err := st.SetInitialPassword("admin-password"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		user, password string
+		status         int
+	}{
+		{"admin", "wrong", http.StatusUnauthorized},
+		{"other", "admin-password", http.StatusUnauthorized},
+		{"admin", "admin-password", http.StatusOK},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.SetBasicAuth(tc.user, tc.password)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != tc.status {
+			t.Errorf("user %q: status=%d", tc.user, rec.Code)
+		}
 	}
 }
