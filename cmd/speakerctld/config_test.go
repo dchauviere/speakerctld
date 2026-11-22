@@ -35,6 +35,8 @@ func TestLoadConfigDefaultsAndMissingFiles(t *testing.T) {
 		dataDir:       DefaultDataDir,
 		name:          ui.DefaultName,
 		description:   ui.DefaultDescription,
+		deviceName:    "Mon Enceinte",
+		location:      "Salon",
 		color:         ui.DefaultColor,
 		resetButton:   "/dev/input/event0",
 		resetHold:     10 * time.Second,
@@ -56,6 +58,8 @@ port: 80
 data-dir: /somewhere
 name: Kitchen
 description: "My speaker"
+device-name: Cuisine
+location: Chambre
 color: green
 factory-reset-input: /dev/input/event2
 factory-reset-hold: 1m30s
@@ -64,7 +68,7 @@ factory-reset-hold: 1m30s
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := config{"wifi1", "80", "/somewhere", "Kitchen", "My speaker", "green", "/dev/input/event2", 90 * time.Second}
+	want := config{"wifi1", "80", "/somewhere", "Kitchen", "My speaker", "Cuisine", "Chambre", "green", "/dev/input/event2", 90 * time.Second}
 	if cfg != want {
 		t.Fatalf("file: got %+v, want %+v", cfg, want)
 	}
@@ -72,13 +76,14 @@ factory-reset-hold: 1m30s
 	args := []string{
 		"-config", path, "-interface", DefaultWifiInterface, "-port", DefaultPort,
 		"-data-dir", DefaultDataDir, "-name", "", "-description", "",
+		"-device-name", "Bureau", "-location", "Salon",
 		"-color", ui.DefaultColor, "-factory-reset-input", "", "-factory-reset-hold", "10s",
 	}
 	cfg, err = loadConfigPath(args, io.Discard, "unused")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want = config{DefaultWifiInterface, DefaultPort, DefaultDataDir, "", "", ui.DefaultColor, "", 10 * time.Second}
+	want = config{DefaultWifiInterface, DefaultPort, DefaultDataDir, "", "", "Bureau", "Salon", ui.DefaultColor, "", 10 * time.Second}
 	if cfg != want {
 		t.Fatalf("CLI overrides: got %+v, want %+v", cfg, want)
 	}

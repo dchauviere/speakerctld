@@ -100,11 +100,24 @@ func NewConfigGenerator(st storage.Storage, opts ...ConfigGeneratorOption) *Conf
 }
 
 // ConfigureAccessPoint activates the AP and assigns its address before dnsmasq starts.
-func (g *ConfigGenerator) ConfigureAccessPoint(currentState State, deviceID string) error {
+func (g *ConfigGenerator) ConfigureAccessPoint(currentState State) error {
 	var ssid, password, address string
 	switch currentState {
 	case FirstBootAP:
-		ssid, address = "Speakerctld-Setup-"+deviceID, FirstBootAPIP
+		config, err := g.storage.LoadWifiConfig()
+		if err != nil {
+			return fmt.Errorf("load network name: %w", err)
+		}
+		if config != nil {
+			ssid = config.NetworkName
+		}
+		if ssid == "" {
+			ssid, err = os.Hostname()
+			if err != nil {
+				return fmt.Errorf("read hostname: %w", err)
+			}
+		}
+		address = FirstBootAPIP
 	default:
 		return fmt.Errorf("cannot configure access point for state %s", currentState)
 	}
@@ -117,7 +130,7 @@ func (g *ConfigGenerator) ConfigureAccessPoint(currentState State, deviceID stri
 func (g *ConfigGenerator) ConfigureConfiguredAP(config *storage.WifiConfig) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	return g.nmManager.client.StartAccessPoint(ctx, g.wifiInterface, config.SSID, config.PSK, FirstBootAPIP)
+	return g.nmManager.client.StartAccessPoint(ctx, g.wifiInterface, config.NetworkName, config.PSK, FirstBootAPIP)
 }
 
 // GenerateDnsmasqConfig generates the dnsmasq configuration for AP mode.

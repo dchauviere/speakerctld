@@ -21,6 +21,8 @@ type config struct {
 	dataDir       string
 	name          string
 	description   string
+	deviceName    string
+	location      string
 	color         string
 	resetButton   string
 	resetHold     time.Duration
@@ -34,6 +36,8 @@ func configFlags(cfg *config, output io.Writer) *flag.FlagSet {
 	flags.StringVar(&cfg.dataDir, "data-dir", DefaultDataDir, "Data directory")
 	flags.StringVar(&cfg.name, "name", ui.DefaultName, "Speaker name displayed in the web interface")
 	flags.StringVar(&cfg.description, "description", ui.DefaultDescription, "Description displayed in the web interface")
+	flags.StringVar(&cfg.deviceName, "device-name", "Mon Enceinte", "Default device name on first boot")
+	flags.StringVar(&cfg.location, "location", "Salon", "Default device location on first boot")
 	flags.StringVar(&cfg.color, "color", ui.DefaultColor, "Dominant color of the web interface (name or hex, e.g. green or #2a9d62)")
 	flags.StringVar(&cfg.resetButton, "factory-reset-input", "/dev/input/event0", "Linux input device for factory reset (empty to disable)")
 	flags.DurationVar(&cfg.resetHold, "factory-reset-hold", 10*time.Second, "Duration to hold KEY_POWER for factory reset")

@@ -394,7 +394,11 @@ func TestAccessPointAndDNSConfigurationAgree(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	g := NewConfigGenerator(storage.NewFileStorage(dir), WithNetworkManagerClient(client), WithWifiInterface("wlan-test"))
+	st := storage.NewFileStorage(dir)
+	if err := st.SaveWifiConfig(&storage.WifiConfig{NetworkName: "speaker", Mode: "client", SSID: "home"}); err != nil {
+		t.Fatal(err)
+	}
+	g := NewConfigGenerator(st, WithNetworkManagerClient(client), WithWifiInterface("wlan-test"))
 	defer g.Close()
 	g.runtimeDir = t.TempDir()
 	g.dnsmasqTemplatePath = filepath.Join("..", "..", "etc", "dnsmasq.conf.gotmpl")
@@ -402,13 +406,13 @@ func TestAccessPointAndDNSConfigurationAgree(t *testing.T) {
 		state                          State
 		ssid, ip, start, end, password string
 	}{
-		{FirstBootAP, "Speakerctld-Setup-ABCD", FirstBootAPIP, FirstBootAPStart, FirstBootAPEnd, ""},
+		{FirstBootAP, "speaker", FirstBootAPIP, FirstBootAPStart, FirstBootAPEnd, ""},
 	} {
 		t.Run(string(tc.state), func(t *testing.T) {
 			if err := g.GenerateDnsmasqConfig(tc.state); err != nil {
 				t.Fatal(err)
 			}
-			if err := g.ConfigureAccessPoint(tc.state, "ABCD"); err != nil {
+			if err := g.ConfigureAccessPoint(tc.state); err != nil {
 				t.Fatal(err)
 			}
 			data, err := os.ReadFile(filepath.Join(g.runtimeDir, "dnsmasq.conf"))
@@ -441,6 +445,28 @@ func TestAccessPointAndDNSConfigurationAgree(t *testing.T) {
 				t.Fatalf("unexpected AP security: %v", security)
 			}
 		})
+	}
+}
+
+func TestConfiguredAPUsesNetworkName(t *testing.T) {
+	manager, _, _ := startTestNetworkManager(t)
+	manager.mu.Lock()
+	manager.apState = 2
+	manager.mu.Unlock()
+	client, err := NewWifiConnectionManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := NewConfigGenerator(storage.NewFileStorage(t.TempDir()), WithNetworkManagerClient(client), WithWifiInterface("wlan-test"))
+	defer g.Close()
+	if err := g.ConfigureConfiguredAP(&storage.WifiConfig{NetworkName: "speaker", SSID: "different"}); err != nil {
+		t.Fatal(err)
+	}
+	manager.mu.Lock()
+	ssid := manager.apSettings["802-11-wireless"]["ssid"].Value().([]byte)
+	manager.mu.Unlock()
+	if string(ssid) != "speaker" {
+		t.Fatalf("configured AP SSID = %q", ssid)
 	}
 }
 

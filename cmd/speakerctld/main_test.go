@@ -27,6 +27,64 @@ type testOrchestrator struct {
 	transitions []state.State
 }
 
+func TestInitializeDefaults(t *testing.T) {
+	dir := t.TempDir()
+	st := storage.NewFileStorage(dir)
+	hostname, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := initializeDefaults(st, dir, "Cuisine", "Bureau"); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := st.LoadWifiConfig()
+	if err != nil || cfg == nil || cfg.NetworkName != hostname || cfg.SSID != hostname || cfg.Mode != "ap" || cfg.PSK != "" {
+		t.Fatalf("default Wi-Fi = %+v, %v", cfg, err)
+	}
+	system, err := st.LoadSystemState()
+	if err != nil || system == nil || system.State != string(state.ConfiguredAP) || !system.Provisioned {
+		t.Fatalf("default state = %+v, %v", system, err)
+	}
+	required, err := st.PasswordRequired()
+	if err != nil || required {
+		t.Fatalf("default password required = %v, %v", required, err)
+	}
+	for field, want := range map[string]string{"friendly_name": "Cuisine", "location": "Bureau", "hostname": hostname} {
+		if got, err := st.LoadDeviceField(field); err != nil || got != want {
+			t.Fatalf("%s = %q, %v", field, got, err)
+		}
+	}
+	if err := st.SaveDeviceField("location", "Jardin"); err != nil {
+		t.Fatal(err)
+	}
+	if err := initializeDefaults(st, dir, "Nouveau", "Autre"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.LoadDeviceField("location"); got != "Jardin" {
+		t.Fatalf("existing setting overwritten: %q", got)
+	}
+}
+
+func TestInitializeDefaultsResumesWithoutOverwriting(t *testing.T) {
+	dir := t.TempDir()
+	st := storage.NewFileStorage(dir)
+	if err := st.SaveDeviceField("friendly_name", "Déjà défini"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetInitialPassword("admin-password"); err != nil {
+		t.Fatal(err)
+	}
+	if err := initializeDefaults(st, dir, "Autre", "Salon"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.LoadDeviceField("friendly_name"); got != "Déjà défini" {
+		t.Fatalf("existing name overwritten: %q", got)
+	}
+	if err := st.VerifyPassword("admin-password"); err != nil {
+		t.Fatalf("existing password overwritten: %v", err)
+	}
+}
+
 func (o *testOrchestrator) TransitionTo(target state.State) error {
 	o.transitions = append(o.transitions, target)
 	return o.Transition(target)

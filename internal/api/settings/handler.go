@@ -301,10 +301,13 @@ func (h *Handler) handleSystemInfo(w http.ResponseWriter, r *http.Request) {
 		State: string(h.stateMachine.CurrentState())}
 	if wifiConfig != nil {
 		result.NetworkName, result.Mode, result.SSID = wifiConfig.NetworkName, wifiConfig.Mode, wifiConfig.SSID
+		if h.stateMachine.CurrentState() == state.FirstBootAP || result.Mode == "ap" {
+			result.Mode, result.SSID = "ap", result.NetworkName
+		}
 		if result.Mode == "" {
 			result.Mode = "client"
 		}
-		result.Connected = ip != "" && ((result.Mode == "ap" && h.stateMachine.CurrentState() == state.ConfiguredAP) ||
+		result.Connected = ip != "" && ((result.Mode == "ap" && (h.stateMachine.CurrentState() == state.ConfiguredAP || h.stateMachine.CurrentState() == state.FirstBootAP)) ||
 			(result.Mode == "client" && h.stateMachine.CurrentState() == state.Online))
 	}
 	w.Header().Set("Content-Type", "application/json")

@@ -70,6 +70,14 @@ input {
     padding: 32px 48px 44px;
 }
 
+.save-bar {
+    margin-bottom: 20px;
+}
+
+.save-bar[hidden] {
+    display: none;
+}
+
 .nav-tabs {
     display: flex;
     gap: 8px;

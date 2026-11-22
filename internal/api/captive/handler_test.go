@@ -35,6 +35,23 @@ func (s *testScanner) ScanWifiNetworks(_ context.Context, iface string) ([]netwo
 
 func (s *testScanner) Close() {}
 
+func TestOpenRecoveryPortal(t *testing.T) {
+	dir := t.TempDir()
+	st := storage.NewFileStorage(dir)
+	if err := st.SetNoPasswordIfAbsent(); err != nil {
+		t.Fatal(err)
+	}
+	sm := &provisioningState{provisioned: true}
+	h := &Handler{stateMachine: sm, storage: st, dataDir: dir}
+	req := httptest.NewRequest(http.MethodPost, "/api/wifi", strings.NewReader(`{"ssid":"home"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("open recovery: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestAdministratorPasswordProvisioning(t *testing.T) {
 	dir := t.TempDir()
 	st := storage.NewFileStorage(dir)
@@ -46,6 +63,7 @@ func TestAdministratorPasswordProvisioning(t *testing.T) {
 		if authenticate {
 			req.SetBasicAuth("admin", "admin-password")
 		}
+
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		return rec

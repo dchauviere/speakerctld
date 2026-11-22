@@ -14,6 +14,10 @@
             <p>{{.Description}}</p>
         </div>
         <div class="content">
+            <div id="save-bar" class="save-bar" hidden>
+                <button class="btn" type="button" id="save-settings" onclick="saveSettings()">Sauvegarder</button>
+                <div id="save-status" class="status hidden" role="status" aria-live="polite"></div>
+            </div>
             <div class="nav-tabs" role="tablist" aria-label="Sections des paramètres" onkeydown="navigateTabs(event)">
                 <button class="nav-tab active" id="tab-info" type="button" role="tab" aria-selected="true" aria-controls="info" tabindex="0" onclick="switchTab(event, 'info')">Informations générales</button>
                 <button class="nav-tab" id="tab-settings" type="button" role="tab" aria-selected="false" aria-controls="settings" tabindex="-1" onclick="switchTab(event, 'settings')">Paramètres</button>
@@ -32,13 +36,11 @@
                         <h3>Système</h3>
                         <div class="form-group">
                             <label for="device-name">Nom de l'appareil</label>
-                            <input type="text" id="device-name" maxlength="256" required>
-                            <button class="btn btn-secondary" type="button" onclick="saveDeviceField('friendly_name', 'device-name')">Enregistrer</button>
+                            <input type="text" id="device-name" maxlength="256" required disabled>
                         </div>
                         <div class="form-group">
                             <label for="device-location">Emplacement</label>
-                            <input type="text" id="device-location" maxlength="256">
-                            <button class="btn btn-secondary" type="button" onclick="saveDeviceField('location', 'device-location')">Enregistrer</button>
+                            <input type="text" id="device-location" maxlength="256" disabled>
                         </div>
                         <div class="firmware-info">
                             <span class="firmware-label">Version</span>
@@ -85,26 +87,25 @@
 
                 <div class="settings-section">
                     <h3>Wifi</h3>
-                    <form id="wifi-form" onsubmit="saveWifi(event)">
+                    <form id="wifi-form" onsubmit="event.preventDefault(); saveSettings()">
                     <div class="form-group">
                         <label for="wifi-name">Nom réseau (hostname)</label>
-                        <input type="text" id="wifi-name" maxlength="63" pattern="[a-z0-9]([a-z0-9\x2d]*[a-z0-9])?" required>
+                        <input type="text" id="wifi-name" maxlength="32" pattern="[a-zA-Z0-9]([a-zA-Z0-9\x2d]*[a-zA-Z0-9])?" required disabled>
                     </div>
                     <div class="form-group">
                         <label for="wifi-mode">Mode Wifi</label>
-                        <select id="wifi-mode"><option value="ap">Point d'accès</option><option value="client">Client</option></select>
+                        <select id="wifi-mode" disabled><option value="ap">Point d'accès</option><option value="client">Client</option></select>
                     </div>
                     <div class="form-group">
                         <label for="wifi-ssid">SSID</label>
-                        <input type="text" id="wifi-ssid" required>
+                        <input type="text" id="wifi-ssid" required disabled>
                     </div>
                     <div class="form-group">
                         <label for="wifi-password">Mot de passe</label>
-                        <input type="password" id="wifi-password" autocomplete="new-password" placeholder="Laisser vide pour conserver le mot de passe">
-                        <label><input type="checkbox" id="wifi-clear-password"> Supprimer le mot de passe (réseau ouvert)</label>
+                        <input type="password" id="wifi-password" autocomplete="new-password" placeholder="Laisser vide pour conserver le mot de passe" disabled>
+                        <label><input type="checkbox" id="wifi-clear-password" disabled> Supprimer le mot de passe (réseau ouvert)</label>
                     </div>
                     <p class="info-text">La modification peut interrompre votre connexion à l'enceinte.</p>
-                    <div class="buttons"><button class="btn" type="submit" id="wifi-save">Enregistrer</button></div>
                     </form>
                     <div id="wifi-status" class="status hidden" role="status" aria-live="polite"></div>
                     <a id="configure-wifi" href="/wifi" hidden>Choisir un réseau Wi-Fi</a>

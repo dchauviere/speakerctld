@@ -53,12 +53,12 @@ func validDeviceValue(field, value string) bool {
 }
 
 func validateWifi(c *storage.WifiConfig) error {
-	if len(c.NetworkName) == 0 || len(c.NetworkName) > 63 || c.NetworkName[0] == '-' || c.NetworkName[len(c.NetworkName)-1] == '-' {
+	if len(c.NetworkName) == 0 || len(c.NetworkName) > 32 || c.NetworkName[0] == '-' || c.NetworkName[len(c.NetworkName)-1] == '-' {
 		return fmt.Errorf("nom réseau invalide")
 	}
 	for _, r := range c.NetworkName {
-		if !(r >= 'a' && r <= 'z') && !(r >= '0' && r <= '9') && r != '-' {
-			return fmt.Errorf("le nom réseau doit contenir uniquement des lettres minuscules, chiffres et tirets")
+		if !(r >= 'a' && r <= 'z') && !(r >= 'A' && r <= 'Z') && !(r >= '0' && r <= '9') && r != '-' {
+			return fmt.Errorf("le nom réseau doit contenir uniquement des lettres, chiffres et tirets")
 		}
 	}
 	if c.Mode != "ap" && c.Mode != "client" {
@@ -104,6 +104,9 @@ func (h *Handler) handleWifiSettings(w http.ResponseWriter, r *http.Request) {
 		cfg.Mode = "client"
 	}
 	if r.Method == http.MethodGet {
+		if cfg.Mode == "ap" {
+			cfg.SSID = cfg.NetworkName
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		if err := json.NewEncoder(w).Encode(struct {
@@ -126,6 +129,10 @@ func (h *Handler) handleWifiSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg.NetworkName, cfg.Mode, cfg.SSID = request.NetworkName, request.Mode, request.SSID
+	if cfg.Mode == "ap" {
+		cfg.SSID = cfg.NetworkName
+		cfg.Hidden = false
+	}
 	if request.PSK != nil {
 		cfg.PSK = *request.PSK
 	}

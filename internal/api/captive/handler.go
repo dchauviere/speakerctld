@@ -231,8 +231,15 @@ func (h *Handler) handleWifiConnect(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
+		passwords := storage.NewFileStorage(h.dataDir)
+		required, err := passwords.PasswordRequired()
+		if err != nil {
+			log.Printf("Error reading administrator credential: %v", err)
+			http.Error(w, "Impossible de vérifier le mot de passe administrateur", http.StatusInternalServerError)
+			return
+		}
 		user, password, ok := r.BasicAuth()
-		if !ok || user != "admin" || storage.NewFileStorage(h.dataDir).VerifyPassword(password) != nil {
+		if required && (!ok || user != "admin" || passwords.VerifyPassword(password) != nil) {
 			w.Header().Set("WWW-Authenticate", `Basic realm="Speakerctld", charset="UTF-8"`)
 			http.Error(w, "Authentification requise", http.StatusUnauthorized)
 			return

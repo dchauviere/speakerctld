@@ -5,7 +5,7 @@ This package implements the state machine for the Speakerctld Speaker system. It
 ## Overview
 
 The state machine manages the following states:
-- **FIRSTBOOT_AP**: Open captive portal for initial provisioning and Wi-Fi recovery
+- **FIRSTBOOT_AP**: Open access point for Wi-Fi recovery and legacy provisioning
 - **WIFI_CONNECT**: Attempting to connect to configured Wi-Fi
 - **ONLINE**: Successfully connected to Wi-Fi
 - **CONFIGURED_AP**: User-configured access point
@@ -73,7 +73,7 @@ func main() {
     st := storage.DefaultFileStorage()
     
     // Create orchestrator
-    orch, err := state.NewOrchestrator(st, "ABCD", "wlan0")
+    orch, err := state.NewOrchestrator(st, "wlan0")
     if err != nil {
         panic(err)
     }
@@ -94,33 +94,39 @@ func main() {
 ### Access point setup
 
 NetworkManager must manage the selected Wi-Fi interface and support AP mode.
-It activates an ephemeral open AP profile named `Speakerctld-Setup-<device-id>`
-and assigns `192.168.42.1/24`. The same open network is used for recovery;
+On first boot the device initializes its settings and starts an open AP whose
+SSID is the current hostname, with address `192.168.42.1/24`. In AP mode the
+SSID always equals the configured network name, including in recovery;
 anyone in range can access the portal while it is active.
 Wi-Fi passwords are sent over this open portal without transport encryption;
 use the portal only in a trusted environment. Stored Wi-Fi credentials are
 written with owner-only permissions.
 
-On first boot, the portal requests an administrator password along with the
-Wi-Fi credentials. The password is stored as a bcrypt hash in
-`/data/config/password` (mode 0600); use username `admin` to access settings.
-Existing provisioned devices without this file require a factory reset to set
-the initial password. The interface remains HTTP for this prototype: passwords
-and authentication are transmitted without encryption, so use it only on a
-trusted network. The open recovery portal is particularly exposed.
+On first boot the web interface has no administrator password. Anyone with
+network access can change settings, reset the device or install firmware.
+Restrict access to a trusted network. Previously configured administrator
+passwords remain in effect; a missing credential on an existing device still
+requires a factory reset. HTTP does not encrypt passwords or authentication.
 
 Once provisioned, the portal shows settings, with a link to select Wi-Fi again. After connection failures,
 the portal remains active until Wi-Fi credentials are submitted again. Devices
 with a persisted legacy `FALLBACK_AP` state are migrated to `FIRSTBOOT_AP`.
 
-The settings page stores the friendly name and location in
+The default friendly name and location are `Mon Enceinte` and `Salon`; the
+`-device-name` and `-location` options set first-boot defaults without
+overwriting saved values. The settings page stores them in
 `/data/device/friendly_name` and `/data/device/location`. Wi-Fi settings,
 including the network hostname and mode (`client` or `ap`), are stored in
 `/data/config/wifi.json`. The hostname is also written to
 `/data/device/hostname` for the startup script and applied transiently through
 systemd-hostnamed. A blank Wi-Fi password preserves the current password;
 select the open-network option to remove it. Both configured AP and client
-mode can be open or WPA/WPA2 personal.
+mode can be open or WPA/WPA2 personal. The network name is limited to 32 bytes
+because it is also the AP SSID; an initial hostname exceeding that limit
+prevents startup until the system hostname is corrected.
+
+Edited settings are retained while navigating tabs and saved using the common
+button above them. Wi-Fi changes are applied immediately, without a system reboot.
 
 Applying Wi-Fi settings can disconnect the browser. The daemon waits for
 NetworkManager activation, and rolls back on failure. If restoring the previous

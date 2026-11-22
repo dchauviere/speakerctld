@@ -9,7 +9,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
-	"strings"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -53,7 +53,7 @@ type orchestrator interface {
 }
 
 // NewSpeakerCtld creates a new instance of the speaker controller.
-func NewSpeakerCtld(wifiInterface, port, dataDir, name, description string) (*SpeakerCtld, error) {
+func NewSpeakerCtld(wifiInterface, port, dataDir, name, description, deviceName, location string) (*SpeakerCtld, error) {
 	// Use provided data directory or default
 	if dataDir == "" {
 		dataDir = DefaultDataDir
@@ -70,12 +70,12 @@ func NewSpeakerCtld(wifiInterface, port, dataDir, name, description string) (*Sp
 	if err := recoverWifiChange(st, systemd.SetTransientHostname); err != nil {
 		return nil, fmt.Errorf("recover interrupted Wi-Fi change: %w", err)
 	}
-
-	// Generate a device ID from MAC address (for unique AP SSID)
-	deviceID := generateDeviceID()
+	if err := initializeDefaults(st, dataDir, deviceName, location); err != nil {
+		return nil, fmt.Errorf("initialize first boot: %w", err)
+	}
 
 	// Initialize orchestrator (handles state machine, systemd, and config generation)
-	orchestrator, err := state.NewOrchestrator(st, deviceID, wifiInterface)
+	orchestrator, err := state.NewOrchestrator(st, wifiInterface)
 	if err != nil {
 		return nil, err
 	}
@@ -113,6 +113,48 @@ func NewSpeakerCtld(wifiInterface, port, dataDir, name, description string) (*Sp
 		resetButton:   "/dev/input/event0",
 		resetHold:     10 * time.Second,
 	}, nil
+}
+
+func initializeDefaults(st *storage.FileStorage, dataDir, deviceName, location string) error {
+	current, err := st.LoadSystemState()
+	if err != nil || current != nil {
+		return err
+	}
+	wifi, err := st.LoadWifiConfig()
+	if err != nil {
+		return err
+	}
+	if wifi != nil && wifi.Mode != "ap" {
+		return nil
+	}
+	hostname, err := os.Hostname()
+	if err != nil {
+		return fmt.Errorf("read hostname: %w", err)
+	}
+	if len(hostname) == 0 || len(hostname) > 32 {
+		return fmt.Errorf("hostname %q must be between 1 and 32 bytes for the access point", hostname)
+	}
+	for _, field := range []struct{ name, value string }{
+		{"friendly_name", deviceName}, {"location", location}, {"hostname", hostname},
+	} {
+		_, err := os.Stat(filepath.Join(dataDir, "device", field.name))
+		if errors.Is(err, os.ErrNotExist) {
+			if err := st.SaveDeviceField(field.name, field.value); err != nil {
+				return err
+			}
+		} else if err != nil {
+			return err
+		}
+	}
+	if err := st.SetNoPasswordIfAbsent(); err != nil {
+		return err
+	}
+	if wifi == nil {
+		if err := st.SaveWifiConfig(&storage.WifiConfig{NetworkName: hostname, SSID: hostname, Mode: "ap"}); err != nil {
+			return err
+		}
+	}
+	return st.SaveSystemState(&storage.SystemState{Provisioned: true, State: string(state.ConfiguredAP)})
 }
 
 func recoverWifiChange(st *storage.FileStorage, setHostname func(string) error) error {
@@ -461,33 +503,6 @@ func (s *SpeakerCtld) isWiFiConnected() bool {
 	return false
 }
 
-// generateDeviceID generates a unique device ID based on MAC address.
-func generateDeviceID() string {
-	// Try to get MAC address from default interface
-	ifaces, err := net.Interfaces()
-	if err != nil {
-		log.Printf("Warning: failed to get network interfaces: %v", err)
-		return "default"
-	}
-
-	for _, iface := range ifaces {
-		// Skip loopback and other non-physical interfaces
-		if (iface.Flags&net.FlagLoopback) != 0 || iface.HardwareAddr == nil || len(iface.HardwareAddr) == 0 {
-			continue
-		}
-
-		// Get last 4 bytes of MAC address for unique ID
-		hwAddr := iface.HardwareAddr.String()
-		parts := strings.Split(hwAddr, ":")
-		if len(parts) >= 2 {
-			// Use last 4 hex characters of MAC address
-			return strings.ToUpper(parts[len(parts)-2] + parts[len(parts)-1])
-		}
-	}
-
-	return "default"
-}
-
 // Start begins the application and blocks until shutdown.
 func (s *SpeakerCtld) Start() {
 	go func() {
@@ -515,7 +530,7 @@ func main() {
 	log.Printf("Data directory: %s", cfg.dataDir)
 
 	// Initialize the application
-	app, err := NewSpeakerCtld(cfg.wifiInterface, cfg.port, cfg.dataDir, cfg.name, cfg.description)
+	app, err := NewSpeakerCtld(cfg.wifiInterface, cfg.port, cfg.dataDir, cfg.name, cfg.description, cfg.deviceName, cfg.location)
 	if err != nil {
 		log.Fatalf("Failed to initialize application: %v", err)
 	}

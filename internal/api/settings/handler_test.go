@@ -64,7 +64,7 @@ func TestWifiSettingsValidationAndPasswordRetention(t *testing.T) {
 			if tc.name == "retain password" && (cfg.PSK != "old-password" || !cfg.Hidden || cfg.SSID != "home") {
 				t.Fatalf("previous password/hidden lost: %+v", cfg)
 			}
-			if tc.name == "open AP" && (cfg.PSK != "" || cfg.Mode != "ap") {
+			if tc.name == "open AP" && (cfg.PSK != "" || cfg.Mode != "ap" || cfg.SSID != "speaker" || cfg.Hidden) {
 				t.Fatalf("AP not stored: %+v", cfg)
 			}
 		})

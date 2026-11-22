@@ -331,6 +331,16 @@ func (s *Server) createHandler() http.Handler {
 				r.URL.Path == "/gen_204" || r.URL.Path == "/generate_204" || r.URL.Path == "/hotspot_detect.html" ||
 				r.URL.Path == "/connecttest.txt" || r.URL.Path == "/ncsi.txt"
 			if !(initial && public) {
+				required, err := s.passwords.PasswordRequired()
+				if err != nil && !errors.Is(err, os.ErrNotExist) {
+					log.Printf("Error reading administrator credential: %v", err)
+					http.Error(w, "Impossible de vérifier le mot de passe administrateur", http.StatusInternalServerError)
+					return
+				}
+				if err == nil && !required {
+					mux.ServeHTTP(w, r)
+					return
+				}
 				user, password, ok := r.BasicAuth()
 				var authErr error
 				if ok && user == "admin" && len(password) >= 8 && len(password) <= 72 {

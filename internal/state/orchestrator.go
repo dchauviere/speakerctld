@@ -19,12 +19,11 @@ type Orchestrator struct {
 	storage         storage.Storage
 	configGenerator *network.ConfigGenerator
 	systemdManager  *systemd.SystemdManager
-	deviceID        string
 	mu              sync.Mutex
 }
 
 // NewOrchestrator creates a new orchestrator with all required components.
-func NewOrchestrator(st storage.Storage, deviceID, wifiInterface string) (*Orchestrator, error) {
+func NewOrchestrator(st storage.Storage, wifiInterface string) (*Orchestrator, error) {
 	// Create state machine
 	sm, err := NewStateMachine(st)
 	if err != nil {
@@ -45,7 +44,6 @@ func NewOrchestrator(st storage.Storage, deviceID, wifiInterface string) (*Orche
 		storage:         st,
 		configGenerator: configGen,
 		systemdManager:  systemdMgr,
-		deviceID:        deviceID,
 	}, nil
 }
 
@@ -175,7 +173,7 @@ func (o *Orchestrator) handleAccessPoint(target State) error {
 	if err := o.configGenerator.GenerateDnsmasqConfig(network.State(target)); err != nil {
 		return err
 	}
-	if err := o.configGenerator.ConfigureAccessPoint(network.State(target), o.deviceID); err != nil {
+	if err := o.configGenerator.ConfigureAccessPoint(network.State(target)); err != nil {
 		return err
 	}
 	if err := o.systemdManager.EnableTarget(systemd.TargetAP); err != nil {

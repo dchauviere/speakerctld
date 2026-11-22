@@ -338,6 +338,8 @@ port: "8080"
 data-dir: /data
 name: Speakerctld
 description: "Gérez votre enceinte et consultez son état."
+device-name: "Mon Enceinte"
+location: Salon
 color: blue
 factory-reset-input: /dev/input/event0
 factory-reset-hold: 10s
@@ -369,6 +371,8 @@ speakerctld \
     -data-dir /data \
     -name Speakerctld \
     -description "Gérez votre enceinte et consultez son état." \
+    -device-name "Mon Enceinte" \
+    -location Salon \
     -color blue \
     -factory-reset-input /dev/input/event0 \
     -factory-reset-hold 10s
@@ -389,11 +393,13 @@ credentials, device identity and any unrelated data stored there. Nested
 mounts are rejected. The directory itself is retained. A durable marker
 ensures that interrupted resets resume before normal startup; logind reboots
 the device via D-Bus. Errors are logged, and a failed reset is retried on
-service restart. After reboot, the device returns to first-boot provisioning.
+service restart. After reboot, the device reinitializes its defaults and starts an open AP
+named after the current hostname. The web interface has no password by default;
+restrict access to a trusted network. `-device-name` and `-location` only set
+defaults when persistent settings are first initialized.
 If a firmware update started through the daemon is running, reset waits for it
 to finish before erasing data or requesting a reboot.
-The web endpoint has the same unauthenticated access as the existing settings
-page; restrict access to the management network.
+The web endpoint has the same access controls as the settings page.
 
 ### Environment Variables
 

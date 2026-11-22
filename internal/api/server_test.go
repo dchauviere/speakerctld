@@ -149,6 +149,26 @@ func TestPortalWifiSubmissionEnablesRetry(t *testing.T) {
 	}
 }
 
+func TestExplicitlyOpenAdministratorInterface(t *testing.T) {
+	st := storage.NewFileStorage(t.TempDir())
+	if err := st.SaveSystemState(&storage.SystemState{State: string(state.ConfiguredAP), Provisioned: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetNoPasswordIfAbsent(); err != nil {
+		t.Fatal(err)
+	}
+	sm, err := state.NewStateMachine(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{stateMachine: sm, settingsHandler: settings.NewHandler(sm, st), passwords: st}
+	rec := httptest.NewRecorder()
+	s.createHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("anonymous access: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestAdministratorAuthentication(t *testing.T) {
 	dir := t.TempDir()
 	st := storage.NewFileStorage(dir)
