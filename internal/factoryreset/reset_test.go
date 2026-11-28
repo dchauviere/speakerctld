@@ -89,16 +89,16 @@ func TestMonitorInputRequiresContinuousHold(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	send(keyPower, 1)
+	send(keySetup, 1)
 	time.Sleep(25 * time.Millisecond)
-	send(keyPower, 0)
+	send(keySetup, 0)
 	time.Sleep(200 * time.Millisecond)
 	select {
 	case <-triggered:
 		t.Fatal("short press triggered reset")
 	default:
 	}
-	send(keyPower, 1)
+	send(keySetup, 1)
 	select {
 	case <-triggered:
 	case <-time.After(2 * time.Second):
@@ -130,21 +130,21 @@ func TestResetRejectsUnsafeDirectories(t *testing.T) {
 func TestHoldDetector(t *testing.T) {
 	var d holdDetector
 	now := time.Now()
-	d.event(unix.EV_KEY, keyPower, 1, now)
-	d.event(unix.EV_KEY, keyPower, 2, now.Add(time.Second))
+	d.event(unix.EV_KEY, keySetup, 1, now)
+	d.event(unix.EV_KEY, keySetup, 2, now.Add(time.Second))
 	if d.started != now {
 		t.Fatal("repeat reset the hold timer")
 	}
 	if d.ready(now.Add(999*time.Millisecond), time.Second) || !d.ready(now.Add(time.Second), time.Second) {
 		t.Fatal("hold threshold is incorrect")
 	}
-	d.event(unix.EV_KEY, keyPower, 0, now.Add(2*time.Second))
+	d.event(unix.EV_KEY, keySetup, 0, now.Add(2*time.Second))
 	if !d.started.IsZero() || d.ready(now.Add(3*time.Second), time.Second) {
 		t.Fatal("release did not cancel the hold")
 	}
-	d.event(unix.EV_KEY, keyPower, 1, now)
+	d.event(unix.EV_KEY, keySetup, 1, now)
 	d.event(unix.EV_SYN, synDropped, 0, now)
-	d.event(unix.EV_KEY, keyPower, 1, now)
+	d.event(unix.EV_KEY, keySetup, 1, now)
 	d.event(unix.EV_SYN, synReport, 0, now)
 	if !d.started.IsZero() {
 		t.Fatal("lost events did not cancel the hold")

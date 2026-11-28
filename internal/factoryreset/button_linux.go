@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	keyPower   = 116
+	keySetup   = 141
 	synReport  = 0
 	synDropped = 3
 )
@@ -42,7 +42,7 @@ func (d *holdDetector) event(typ, code uint16, value int32, now time.Time) {
 		}
 		return
 	}
-	if typ != unix.EV_KEY || code != keyPower {
+	if typ != unix.EV_KEY || code != keySetup {
 		return
 	}
 	switch value {
@@ -89,12 +89,12 @@ func watchButton(ctx context.Context, path string, hold time.Duration, request f
 	inhibitCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	call := conn.Object("org.freedesktop.login1", "/org/freedesktop/login1").
-		CallWithContext(inhibitCtx, "org.freedesktop.login1.Manager.Inhibit", 0, "handle-power-key", "speakerctld", "factory reset button", "block")
+		CallWithContext(inhibitCtx, "org.freedesktop.login1.Manager.Inhibit", 0, "handle-setup-key", "speakerctld", "factory reset button", "block")
 	if call.Err != nil {
-		return fmt.Errorf("inhibit logind power key: %w", call.Err)
+		return fmt.Errorf("inhibit logind setup key: %w", call.Err)
 	}
 	if err := call.Store(&inhibitor); err != nil {
-		return fmt.Errorf("read power key inhibitor: %w", err)
+		return fmt.Errorf("read setup key inhibitor: %w", err)
 	}
 	defer unix.Close(int(inhibitor))
 	log.Printf("Monitoring factory reset button %s (hold %s)", path, hold)
