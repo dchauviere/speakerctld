@@ -2,15 +2,11 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"io/fs"
 	"log"
 	"net/http"
-	"net/url"
 	"os"
-	"strings"
 	"sync"
 	"time"
 
@@ -41,14 +37,8 @@ type Server struct {
 	wifiInterface     string
 	port              string
 	dataDir           string
-	requestReset      func() error
 	passwords         *storage.FileStorage
 	networkMu         sync.Mutex
-}
-
-// SetFactoryReset installs the shared factory reset trigger.
-func (s *Server) SetFactoryReset(request func() error) {
-	s.requestReset = request
 }
 
 // SetWifiApply installs the orchestrated network configuration operation.
@@ -275,8 +265,6 @@ func (s *Server) createHandler() http.Handler {
 	mux.HandleFunc("/api/settings/wifi/reboot-status", settingsRoute)
 	mux.HandleFunc("/api/system/device", settingsRoute)
 
-	mux.HandleFunc("/api/system/factory-reset", s.handleFactoryReset)
-
 	// Reboot landing page and liveness probe, available in every state
 	mux.HandleFunc("/rebooting", s.handleRebootingPage)
 	mux.HandleFunc("/api/system/ping", func(w http.ResponseWriter, r *http.Request) {
@@ -354,63 +342,13 @@ func (s *Server) createHandler() http.Handler {
 				}
 				if !ok || user != "admin" || len(password) < 8 || len(password) > 72 || authErr != nil {
 					w.Header().Set("WWW-Authenticate", `Basic realm="Speakerctld", charset="UTF-8"`)
-					http.Error(w, "Authentification requise. Si aucun mot de passe n'a été configuré, réinitialisez l'enceinte.", http.StatusUnauthorized)
+					http.Error(w, "Authentification requise. Contactez l’administrateur de l’enceinte.", http.StatusUnauthorized)
 					return
 				}
 			}
 		}
 		mux.ServeHTTP(w, r)
 	})
-}
-
-func (s *Server) handleFactoryReset(w http.ResponseWriter, r *http.Request) {
-	currentState := s.stateMachine.CurrentState()
-	if currentState != state.Online && currentState != state.ConfiguredAP && (currentState != state.FirstBootAP || !s.stateMachine.IsProvisioned()) {
-		http.Error(w, "Not available in current state", http.StatusForbidden)
-		return
-	}
-	if r.Method != http.MethodPost {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	if r.Header.Get("Content-Type") != "application/json" || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
-		http.Error(w, "Invalid request", http.StatusForbidden)
-		return
-	}
-	if origin := r.Header.Get("Origin"); origin != "" {
-		u, err := url.Parse(origin)
-		scheme := "http"
-		if r.TLS != nil {
-			scheme = "https"
-		}
-		if err != nil || u.Scheme != scheme || !strings.EqualFold(u.Host, r.Host) || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
-			http.Error(w, "Invalid origin", http.StatusForbidden)
-			return
-		}
-	}
-	var body struct {
-		Confirm bool `json:"confirm"`
-	}
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&body); err != nil || !body.Confirm || decoder.Decode(&struct{}{}) != io.EOF {
-		http.Error(w, "Confirmation required", http.StatusBadRequest)
-		return
-	}
-	if s.requestReset == nil {
-		http.Error(w, "Factory reset unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	if err := s.requestReset(); err != nil {
-		log.Printf("Factory reset request failed: %v", err)
-		http.Error(w, "Factory reset request failed", http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusAccepted)
-	if err := json.NewEncoder(w).Encode(map[string]bool{"accepted": true}); err != nil {
-		log.Printf("Error writing factory reset response: %v", err)
-	}
 }
 
 // Quiesce stops accepting requests and waits for active handlers.
@@ -423,24 +361,6 @@ func (s *Server) Quiesce() error {
 		}
 	}
 	return nil
-}
-
-// WaitForRequests waits without a deadline once a reset has been accepted.
-func (s *Server) WaitForRequests() error {
-	if s.server != nil {
-		return s.server.Shutdown(context.Background())
-	}
-	return nil
-}
-
-// WaitForFirmwareUpdate prevents a reset from interrupting an active update.
-func (s *Server) WaitForFirmwareUpdate() {
-	if s.swupdateInstaller != nil && s.swupdateInstaller.IsRunning() {
-		log.Print("Waiting for firmware update before factory reset")
-		for s.swupdateInstaller.IsRunning() {
-			time.Sleep(time.Second)
-		}
-	}
 }
 
 // Stop stops the web server

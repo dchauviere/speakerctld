@@ -341,14 +341,12 @@ description: "Gérez votre enceinte et consultez son état."
 device-name: "Mon Enceinte"
 location: Salon
 color: blue
-factory-reset-input: /dev/input/event0
-factory-reset-hold: 10s
 ```
 
-These are the application defaults. The hold duration uses Go duration syntax,
-such as `10s` or `1m30s`. Set `factory-reset-input: ""` to disable the button.
-Command-line options explicitly supplied override the file, including empty
-strings and values equal to the defaults. For example:
+These are the application defaults. Command-line options explicitly supplied
+override the file, including empty strings and values equal to the defaults.
+Legacy `factory-reset-input` and `factory-reset-hold` settings in existing
+configuration files are ignored. For example:
 
 ```bash
 speakerctld -config /path/to/config.yaml -port 8080
@@ -373,33 +371,8 @@ speakerctld \
     -description "Gérez votre enceinte et consultez son état." \
     -device-name "Mon Enceinte" \
     -location Salon \
-    -color blue \
-    -factory-reset-input /dev/input/event0 \
-    -factory-reset-hold 10s
+    -color blue
 ```
-
-### Factory reset
-
-The settings page offers a confirmed factory reset. Holding `KEY_POWER` on the
-configured Linux input device for the configured duration triggers the same
-operation; releasing early cancels it. Set `-factory-reset-input ""` to disable
-the button. The daemon requires read access to that device and uses logind's
-`handle-power-key` inhibitor while monitoring it, so short presses do not
-perform logind's normal power-key action. Check the event device assignment on
-the target; event numbers can change.
-
-Reset permanently deletes **all contents** of `-data-dir`, including Wi-Fi
-credentials, device identity and any unrelated data stored there. Nested
-mounts are rejected. The directory itself is retained. A durable marker
-ensures that interrupted resets resume before normal startup; logind reboots
-the device via D-Bus. Errors are logged, and a failed reset is retried on
-service restart. After reboot, the device reinitializes its defaults and starts an open AP
-named after the current hostname. The web interface has no password by default;
-restrict access to a trusted network. `-device-name` and `-location` only set
-defaults when persistent settings are first initialized.
-If a firmware update started through the daemon is running, reset waits for it
-to finish before erasing data or requesting a reboot.
-The web endpoint has the same access controls as the settings page.
 
 ### Environment Variables
 

@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/dchauviere/speakerctld/internal/api"
-	"github.com/dchauviere/speakerctld/internal/factoryreset"
 	"github.com/dchauviere/speakerctld/internal/state"
 	"github.com/dchauviere/speakerctld/internal/storage"
 	"github.com/dchauviere/speakerctld/internal/systemd"
@@ -41,9 +40,6 @@ type SpeakerCtld struct {
 	apiServer     *api.Server
 	doneChan      chan struct{}
 	dataDir       string
-	reset         *factoryreset.Manager
-	resetButton   string
-	resetHold     time.Duration
 }
 
 type orchestrator interface {
@@ -59,13 +55,6 @@ func NewSpeakerCtld(wifiInterface, port, dataDir, name, description, deviceName,
 		dataDir = DefaultDataDir
 	}
 
-	reset, err := factoryreset.New(dataDir)
-	if err != nil {
-		return nil, err
-	}
-	if err := reset.Recover(); err != nil {
-		return nil, fmt.Errorf("recover factory reset: %w", err)
-	}
 	st := storage.NewFileStorage(dataDir)
 	if err := recoverWifiChange(st, systemd.SetTransientHostname); err != nil {
 		return nil, fmt.Errorf("recover interrupted Wi-Fi change: %w", err)
@@ -96,7 +85,6 @@ func NewSpeakerCtld(wifiInterface, port, dataDir, name, description, deviceName,
 		// Continue without API server
 		apiServer = nil
 	} else {
-		apiServer.SetFactoryReset(reset.Request)
 		apiServer.SetWifiApply(func(config *storage.WifiConfig) error {
 			return orchestrator.ApplyWifiConfig(config, dataDir)
 		})
@@ -109,9 +97,6 @@ func NewSpeakerCtld(wifiInterface, port, dataDir, name, description, deviceName,
 		apiServer:     apiServer,
 		doneChan:      make(chan struct{}),
 		dataDir:       dataDir,
-		reset:         reset,
-		resetButton:   "/dev/input/event0",
-		resetHold:     10 * time.Second,
 	}, nil
 }
 
@@ -219,25 +204,8 @@ func (s *SpeakerCtld) run(ctx context.Context) error {
 		defer close(monitorDone)
 		s.monitorStateAndNetwork(monitorCtx)
 	}()
-	buttonDone := make(chan struct{})
-	go func() {
-		defer close(buttonDone)
-		if s.reset != nil && s.resetButton != "" {
-			factoryreset.WatchButton(monitorCtx, s.resetButton, s.resetHold, s.reset.Request)
-		}
-	}()
-
-	var requests <-chan struct{}
-	if s.reset != nil {
-		requests = s.reset.Requests()
-	}
-	resetRequested := false
-	select {
-	case <-ctx.Done():
-		log.Println("Received shutdown signal")
-	case <-requests:
-		resetRequested = true
-	}
+	<-ctx.Done()
+	log.Println("Received shutdown signal")
 	cancel()
 
 	// Cleanup
@@ -249,22 +217,7 @@ func (s *SpeakerCtld) run(ctx context.Context) error {
 		}
 	}
 	<-monitorDone
-	<-buttonDone
-	if !resetRequested && requests != nil {
-		select {
-		case <-requests:
-			resetRequested = true
-		default:
-		}
-	}
-	if resetRequested && stopErr != nil && s.apiServer != nil {
-		log.Print("Waiting for active requests before factory reset")
-		stopErr = s.apiServer.WaitForRequests()
-	}
 	if s.apiServer != nil && stopErr == nil {
-		if resetRequested {
-			s.apiServer.WaitForFirmwareUpdate()
-		}
 		if err := s.apiServer.Stop(); err != nil {
 			log.Printf("Error closing API server: %v", err)
 			stopErr = err
@@ -275,12 +228,6 @@ func (s *SpeakerCtld) run(ctx context.Context) error {
 		s.orchestrator.Close()
 	}
 
-	if resetRequested {
-		if stopErr != nil {
-			return fmt.Errorf("cannot reset while API requests are active: %w", stopErr)
-		}
-		return s.reset.Execute()
-	}
 	log.Println("Shutting down...")
 	return stopErr
 }
@@ -534,9 +481,6 @@ func main() {
 	if err != nil {
 		log.Fatalf("Failed to initialize application: %v", err)
 	}
-	app.resetButton = cfg.resetButton
-	app.resetHold = cfg.resetHold
-
 	// Start the application
 	app.Start()
 

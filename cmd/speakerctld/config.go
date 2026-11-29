@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"strconv"
-	"time"
 
 	"github.com/dchauviere/speakerctld/internal/ui"
 	"gopkg.in/yaml.v3"
@@ -24,8 +23,6 @@ type config struct {
 	deviceName    string
 	location      string
 	color         string
-	resetButton   string
-	resetHold     time.Duration
 }
 
 func configFlags(cfg *config, output io.Writer) *flag.FlagSet {
@@ -39,8 +36,6 @@ func configFlags(cfg *config, output io.Writer) *flag.FlagSet {
 	flags.StringVar(&cfg.deviceName, "device-name", "Mon Enceinte", "Default device name on first boot")
 	flags.StringVar(&cfg.location, "location", "Salon", "Default device location on first boot")
 	flags.StringVar(&cfg.color, "color", ui.DefaultColor, "Dominant color of the web interface (name or hex, e.g. green or #2a9d62)")
-	flags.StringVar(&cfg.resetButton, "factory-reset-input", "/dev/input/event0", "Linux input device for factory reset (empty to disable)")
-	flags.DurationVar(&cfg.resetHold, "factory-reset-hold", 10*time.Second, "Duration to hold KEY_POWER for factory reset")
 	return flags
 }
 
@@ -112,6 +107,9 @@ func readConfig(r io.Reader, flags *flag.FlagSet) error {
 			return fmt.Errorf("line %d: duplicate configuration key %q", key.Line, key.Value)
 		}
 		seen[key.Value] = true
+		if key.Value == "factory-reset-input" || key.Value == "factory-reset-hold" {
+			continue
+		}
 		if flags.Lookup(key.Value) == nil {
 			return fmt.Errorf("line %d: unknown configuration key %q", key.Line, key.Value)
 		}
@@ -136,9 +134,6 @@ func readConfig(r io.Reader, flags *flag.FlagSet) error {
 func validateConfig(cfg config) (config, error) {
 	if _, _, _, err := ui.ParseColor(cfg.color); err != nil {
 		return cfg, err
-	}
-	if cfg.resetButton != "" && cfg.resetHold <= 0 {
-		return cfg, errors.New("factory-reset-hold must be positive")
 	}
 	return cfg, nil
 }

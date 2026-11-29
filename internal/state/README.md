@@ -105,8 +105,9 @@ written with owner-only permissions.
 On first boot the web interface has no administrator password. Anyone with
 network access can change settings, reset the device or install firmware.
 Restrict access to a trusted network. Previously configured administrator
-passwords remain in effect; a missing credential on an existing device still
-requires a factory reset. HTTP does not encrypt passwords or authentication.
+passwords remain in effect; recovering a missing credential on an existing
+device requires an out-of-band procedure. HTTP does not encrypt passwords or
+authentication.
 
 Once provisioned, the portal shows settings, with a link to select Wi-Fi again. After connection failures,
 the portal remains active until Wi-Fi credentials are submitted again. Devices
